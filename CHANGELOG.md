@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-12-05
 
 ### Added
 
@@ -34,7 +34,7 @@
 
 - The RK4 controller shares the initial derivative between the coarse step, the first half-step and every retry. It also returns the accepted endpoint metric to the renderer instead of recomputing it. Plasma samples and endpoint validity checks skip the metric derivatives they never read. Output is unchanged bit for bit.
 - Single-source Kerr scenes launch with 32×4 CUDA blocks, so that each warp traces one scanline. With the RK4 reuse, the single-hole thin-disk ray kernel dropped from 184 to 123 ms at 400×300.
-- Updated rstest to 0.29.0.
+- Updated rstest to 0.29.1.
 - The swarm's slice BVHs are now cached on a grid of absolute coordinate time, 2 r_g/c apart, instead of rebuilt every frame. Each tree spans 22 r_g/c instead of 20, so it holds every slice that ends in its last grid step. A frame builds and uploads only the trees new to it (about one every 6 frames at 60 fps) into fixed device slots, and builds several at once on Bevy's compute pool. The host cost of a 4096-body frame falls from 17.7 ms to 0.25 ms on average (0.8 ms on frames that build a tree). Turning the swarm on, or changing the body count or spin, builds all 40 trees in about 4 ms. The GPU render is within noise (10.7 ms against 10.1–10.5 ms) and still matches brute force bit for bit.
 - The CUDA kernels and OptiX programs are built with cuda-oxide v0.5.0 (Rust 1.99.1) instead of a pre-release revision on nightly. It runs natively on Windows, so `tools/cuda/build.py` no longer goes through WSL. The geodesic kernels spill less (`bh_geodesic` 304 → 120 local bytes per thread) and are 6–12% faster in `specialised_kernel_benchmark`, with unchanged images.
 - `bh_tile_histogram` and `bh_tile_order` take slices and are verified at compile time with cuda-oxide's `#[verify]`: Lean 4 proves every index in bounds, each `costs` slot written by its own thread, and the bucket counters and tile order race-free under their `#[launch_contract]`, and the proven bounds checks are removed. The tile order is now written with relaxed atomic stores. `costliest_tiles_first` still sees every tile once, in cost order. Building the kernels needs Lean (through elan).
