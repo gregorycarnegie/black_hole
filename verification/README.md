@@ -48,9 +48,13 @@ identity with `grobner`, which peaked at 26 GB and took 2.7–3.5 hours on a 16 
 hosted runner while swapping. It now checks a certificate with `ring`: R_00 is
 (|l|²−1)·`timeResidual`/S⁶, which [`curvature_certificates.py`](curvature_certificates.py)
 prints (`uv run --no-project --with-requirements requirements-scripts.txt python curvature_certificates.py 0 0`). That takes
-about 4 minutes and 7.6 GB. `KerrVacuumSpatial11`–`13` peak at about 22 GB and took
-about 25 minutes each on CI. Each is one large ring identity: splitting the Ricci
-sum makes the pieces larger than the whole, so they are not split. Total build time depends on the
+about 4 minutes and 7.6 GB. `KerrVacuumSpatial11`–`13` used to be one large ring identity
+each, peaking at about 22 GB and taking about 25 minutes each on CI (splitting the Ricci
+sum makes the pieces larger than the whole). They now assemble R_ij from closed forms of
+the Christoffel symbols and the derivatives each needs, reduced with |l|² = 1 and checked
+by `ring` (`KerrVacuumChristoffel`), and close the sum with one `linear_combination`: about
+1 minute and 6.5 GB each. `curvature_certificates.py christoffel` and `spatial 1 1` (`1 2`,
+`1 3`) regenerate them. Total build time depends on the
 cache. Concurrent naga fixture checks exhausted RAM and used about 32 GB of swap
 before hitting CI's 330-minute timeout. A later serial run also timed out in
 the monolithic plasma fixture after using roughly 16 GB RAM and 32 GB swap;

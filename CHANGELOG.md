@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `KerrVacuumSpatial11`–`13` prove R_11, R_12 and R_13 = 0 from closed forms of the Christoffel symbols and their derivatives, each reduced with |l|² = 1 and checked by `ring`, then close the Ricci sum with one `linear_combination`. Each module took about 11 minutes and peaked at about 22 GB on a workstation, above CI's 16 GB runner, where each took about 25 minutes; they now take about 1 minute and 6.5 GB. The new `KerrVacuumChristoffel` module holds all 64 symbols (20 s, 2.8 GB), and `KerrVacuumSpatialCertificate` is gone. `verification/curvature_certificates.py christoffel` and `spatial b c` generate the modules.
+
 ## 0.6.1 - 2026-12-05
 
 ### Changed
