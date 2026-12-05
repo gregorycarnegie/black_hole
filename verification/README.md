@@ -43,10 +43,14 @@ and the thirteen `small` kernels are checked one at a time
 building an aggregate directly can launch its expensive imports concurrently.
 It then builds the complete project, audits all project declarations' axiom dependencies and independently
 replays the compiled proofs (`--build` and `--replay` run the two phases
-separately; CI runs them as separate jobs). On a 16 GB hosted runner with swap,
-`KerrVacuumTime` alone has taken 2.7–3.5 hours at about 16 GB RAM and 20 GB
-swap, and `KerrVacuumSpatial11`–`13` about 20 minutes each at the RAM limit;
-each is one large ring identity, so it is not split. Total build time depends on the
+separately; CI runs them as separate jobs). `KerrVacuumTime` used to close its
+identity with `grobner`, which peaked at 26 GB and took 2.7–3.5 hours on a 16 GB
+hosted runner while swapping. It now checks a certificate with `ring`: R_00 is
+(|l|²−1)·`timeResidual`/S⁶, which [`curvature_certificates.py`](curvature_certificates.py)
+prints (`uv run --no-project --with-requirements requirements-scripts.txt python curvature_certificates.py 0 0`). That takes
+about 4 minutes and 7.6 GB. `KerrVacuumSpatial11`–`13` peak at about 22 GB and took
+about 25 minutes each on CI. Each is one large ring identity: splitting the Ricci
+sum makes the pieces larger than the whole, so they are not split. Total build time depends on the
 cache. Concurrent naga fixture checks exhausted RAM and used about 32 GB of swap
 before hitting CI's 330-minute timeout. A later serial run also timed out in
 the monolithic plasma fixture after using roughly 16 GB RAM and 32 GB swap;

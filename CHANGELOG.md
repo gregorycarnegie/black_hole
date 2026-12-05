@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `KerrVacuumTime` proves R_00 = 0 by checking a certificate with `ring` instead of searching with `grobner`. The module peaked at 26 GB and took about 3 hours on CI's 16 GB runner; it now takes about 4 minutes and 7.6 GB on a workstation. `verification/curvature_certificates.py` regenerates the certificate from a sympy copy of the Kerr jets.
+
 ## 0.6.0 - 2026-12-05
 
 ### Added
