@@ -801,10 +801,16 @@ impl TileOrder {
             .memset_zeros(&mut self.buckets)
             .expect("CUDA memset failed");
         let (mut histogram, mut cursors) = self.buckets.split_at_mut(TILE_BUCKETS);
+        // The kernels take slices as (pointer, length). Their Lean proofs assume the
+        // `launch_contract`: 128-thread blocks, 32 buckets, an order slot for each tile.
+        let tiles = self.costs.len() as u64;
+        let buckets = TILE_BUCKETS as u64;
+        assert!(self.order.len() as u64 >= tiles && cursors.len() == TILE_BUCKETS);
         let mut builder = cuda.stream.launch_builder(&cuda.tile_histogram);
         builder.arg(&self.costs);
+        builder.arg(&tiles);
         builder.arg(&mut histogram);
-        builder.arg(&self.tiles);
+        builder.arg(&buckets);
         unsafe {
             builder
                 .launch(cfg)
@@ -813,10 +819,13 @@ impl TileOrder {
         drop(builder);
         let mut builder = cuda.stream.launch_builder(&cuda.tile_order);
         builder.arg(&mut self.costs);
+        builder.arg(&tiles);
         builder.arg(&mut histogram);
+        builder.arg(&buckets);
         builder.arg(&mut cursors);
+        builder.arg(&buckets);
         builder.arg(&mut self.order);
-        builder.arg(&self.tiles);
+        builder.arg(&tiles);
         unsafe {
             builder
                 .launch(cfg)

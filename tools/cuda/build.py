@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,26 +32,8 @@ def source_sha256() -> str:
     return digest.hexdigest()
 
 
-def to_wsl_path(path: Path) -> str:
-    drive = path.drive.rstrip(":").lower()
-    tail = path.as_posix().split(":", 1)[1]
-    return f"/mnt/{drive}{tail}"
-
-
 def main() -> int:
-    if os.name == "nt":
-        wsl_dir = to_wsl_path(OXIDE_DIR)
-        cmd = [
-            "wsl",
-            "-e",
-            "bash",
-            "-lc",
-            f'export PATH="$HOME/.cargo/bin:$PATH" && cd "{wsl_dir}" && cargo oxide build --arch sm_80',
-        ]
-    else:
-        cmd = ["cargo", "oxide", "build", "--arch", "sm_80"]
-
-    subprocess.run(cmd, cwd=OXIDE_DIR if os.name != "nt" else None, check=True)
+    subprocess.run(["cargo", "oxide", "build", "--arch", "sm_80"], cwd=OXIDE_DIR, check=True)
 
     emitted = OXIDE_DIR / "black_hole_cuda_kernels.ptx"
     if not emitted.is_file():

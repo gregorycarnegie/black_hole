@@ -556,6 +556,18 @@ Not covered:
 - **The EHT snapshot**, which is timed separately and is not part of this harness.
 - **The app's sky texture.** The test sky has two texels, so sky lookups are cheaper than in the app. The Nsight Systems timeline does use the app's sky.
 
+## cuda-oxide v0.5.0 (2026-12-05)
+
+Same `kernels.rs`, PTX from cuda-oxide e027ac32 against v0.5.0 (32b93c10, built natively on Windows). `specialised_kernel_benchmark`, RTX 4090, release build, one session, old PTX run first:
+
+| Kernel | Local bytes, old → new | 400×300 median, old → new | 960×540 median, old → new |
+|:--|--:|--:|--:|
+| `bh_geodesic` | 304 → 120 | 7.99 → 7.07 ms (−12%) | 9.00 → 8.34 ms (−7%) |
+| `bh_geodesic_single` | 104 → 72 | 6.96 → 6.56 ms (−6%) | 7.92 → 7.47 ms (−6%) |
+| `bh_geodesic_scalar` | 72 → 64 | 6.19 → 5.45 ms (−12%) | 7.08 → 6.63 ms (−6%) |
+
+All three still use 255 registers. The images are unchanged: no pixel differs from `bh_geodesic` by more than 1/255, and the largest channel differences (0, 0, 0.0009 and 0.0021) are the same as before. The lower spill is likely the release's local-array auto-unroll. Not repeated across sessions.
+
 ## Experiment order
 
 1. **Measure the interactive frame.** Fix the camera, spin, disk preset, pixel dimensions, and render mode for each comparison. Start with single-hole thermal intensity, then compare polarized or synchrotron-heavy rendering and the binary scene. Include a view with a prominent photon ring and measure the Ellis kernel separately if the wormhole view is slow. Record median and 95th-percentile frame times after warm-up. Time the geodesic and accumulation kernels with CUDA events. Measure the host wait/readback, Bevy texture upload, and total frame time separately. Use the `H` heatmap to locate long rays and count rejected attempts separately from outer iterations. If a few long-running rays dominate, check warp divergence, register pressure, and spills before changing block size or splitting up the ray work. [Existing CUDA-event example](tests/common/gpu.rs#L229) · [Kernel dispatch](src/compute/pipeline.rs#L356) · [Display path](src/compute/accumulate.rs#L156)

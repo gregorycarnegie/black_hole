@@ -151,7 +151,7 @@ const STEP_SPAN: f32 = 12.0;
 pub(crate) struct SegmentPipeline {
     optix: Optix,
     pipeline: sys::OptixPipeline,
-    groups: [sys::OptixProgramGroup; 3],
+    groups: [sys::OptixProgramGroup; 4],
 }
 
 impl SegmentPipeline {
@@ -250,15 +250,25 @@ impl SegmentPipeline {
             moduleIS: sphere_module,
             ..Default::default()
         };
-        let descs = [raygen, miss, hit];
+        // The any-hit program's exact test, a cuda-oxide `#[device(export_name)]` `.func`.
+        let mut callable = sys::OptixProgramGroupDesc {
+            kind: sys::OptixProgramGroupKind_OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+            ..Default::default()
+        };
+        callable.__bindgen_anon_1.callables = sys::OptixProgramGroupCallables {
+            moduleDC: module,
+            entryFunctionNameDC: c"__direct_callable__body_hit".as_ptr(),
+            ..Default::default()
+        };
+        let descs = [raygen, miss, hit, callable];
         let options = sys::OptixProgramGroupOptions::default();
-        let mut groups = [std::ptr::null_mut(); 3];
+        let mut groups = [std::ptr::null_mut(); 4];
         let mut size = log.len();
         let result = unsafe {
             t.optixProgramGroupCreate.unwrap()(
                 optix.context,
                 descs.as_ptr(),
-                3,
+                descs.len() as u32,
                 &options,
                 log.as_mut_ptr().cast(),
                 &mut size,
@@ -275,6 +285,7 @@ impl SegmentPipeline {
 
         let link = sys::OptixPipelineLinkOptions {
             maxTraceDepth: 1,
+            maxDirectCallableDepthFromTraversal: 1,
             ..Default::default()
         };
         let mut pipeline = std::ptr::null_mut();
@@ -285,7 +296,7 @@ impl SegmentPipeline {
                 &pipeline_options,
                 &link,
                 groups.as_ptr(),
-                3,
+                groups.len() as u32,
                 log.as_mut_ptr().cast(),
                 &mut size,
                 &mut pipeline,
@@ -448,7 +459,7 @@ impl SegmentPipeline {
         let t = &self.optix.table;
         let count = queries.count;
         let queries = DeviceBuffer::from(&[queries]);
-        let mut records = vec![0u8; 3 * SBT_RECORD];
+        let mut records = vec![0u8; self.groups.len() * SBT_RECORD];
         for (i, group) in self.groups.iter().enumerate() {
             let record = &mut records[i * SBT_RECORD..(i + 1) * SBT_RECORD];
             check(
@@ -467,6 +478,9 @@ impl SegmentPipeline {
             hitgroupRecordBase: d_records.0 + 2 * SBT_RECORD as u64,
             hitgroupRecordStrideInBytes: SBT_RECORD as u32,
             hitgroupRecordCount: 1,
+            callablesRecordBase: d_records.0 + 3 * SBT_RECORD as u64,
+            callablesRecordStrideInBytes: SBT_RECORD as u32,
+            callablesRecordCount: 1,
             ..Default::default()
         };
         let stream = shared_cuda().stream.cu_stream() as sys::CUstream;

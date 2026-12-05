@@ -140,21 +140,23 @@ pub unsafe fn __raygen__segments() {
 /// brute-force loop does, and ignores every candidate so traversal continues.
 #[cuda_device::kernel]
 pub unsafe fn __anyhit__swarm() {
-    let q = sbt_queries();
-    let segment = get_payload(2);
-    let a = unsafe { *q.segments.add(2 * segment as usize) };
-    let b = unsafe { *q.segments.add(2 * segment as usize + 1) };
     let body = primitive_index();
-    let mut s = 2.0_f32;
-    let mut colour = vec4_splat(0.0);
-    swarm_body_hit(
-        swarm_query(a.xyz(), b.xyz(), a.w, b.w),
-        unsafe { *q.bodies.add(body as usize) },
-        &mut s,
-        &mut colour,
-    );
+    // optixDirectCall: cuda-oxide rejects calls through function pointers, so call
+    // the address OptiX returns with an indirect PTX call of `body_hit`'s signature.
+    let s: f32;
+    unsafe {
+        cuda_device::ptx_asm!(
+            "{ .reg .b64 %%dc; .param .b32 dc_segment; .param .b32 dc_body; .param .b32 dc_s;
+              call (%%dc), _optix_call_direct_callable, (%1);
+              st.param.b32 [dc_segment], %2; st.param.b32 [dc_body], %3;
+              dc_proto: .callprototype (.param .b32 _) _ (.param .b32 _, .param .b32 _);
+              call (dc_s), %%dc, (dc_segment, dc_body), dc_proto;
+              ld.param.f32 %0, [dc_s]; }",
+            out("=f") s, in("r") 0u32, in("r") get_payload(2), in("r") body
+        )
+    };
     let best = f32::from_bits(get_payload(0));
-    if colour.w > 0.0 && (s < best || (s == best && body < get_payload(1))) {
+    if s < best || (s == best && body < get_payload(1)) {
         set_payload(0, s.to_bits());
         set_payload(1, body);
     }
@@ -163,3 +165,21 @@ pub unsafe fn __anyhit__swarm() {
 
 #[cuda_device::kernel]
 pub unsafe fn __miss__none() {}
+
+/// Direct callable 0: the exact space-time test of `segment` against `body`, as the
+/// segment's parameter at the earliest hit, or infinity for none.
+#[cuda_device::device(export_name = "__direct_callable__body_hit")]
+pub fn body_hit(segment: u32, body: u32) -> f32 {
+    let q = sbt_queries();
+    let a = unsafe { *q.segments.add(2 * segment as usize) };
+    let b = unsafe { *q.segments.add(2 * segment as usize + 1) };
+    let mut s = 2.0_f32;
+    let mut colour = vec4_splat(0.0);
+    swarm_body_hit(
+        swarm_query(a.xyz(), b.xyz(), a.w, b.w),
+        unsafe { *q.bodies.add(body as usize) },
+        &mut s,
+        &mut colour,
+    );
+    if colour.w > 0.0 { s } else { f32::INFINITY }
+}

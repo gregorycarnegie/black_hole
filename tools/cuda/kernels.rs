@@ -1,5 +1,6 @@
 // CUDA device kernels and physics helpers compiled to PTX by `cuda-oxide`.
 
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use core::ops::{
     Add, AddAssign, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Sub, SubAssign,
 };
@@ -3768,6 +3769,8 @@ pub unsafe fn bh_geodesic_full_trace(
 /// can start first (checklist P1.5); null renders block b's own tile. With `costs` not
 /// null, each tile's most iterations go to `costs` (by `red.max`, so the caller zeroes
 /// it) for `bh_tile_histogram` and `bh_tile_order`. Blocks must be 32 threads wide.
+// OptiX rejects a `shfl.sync` mask that is not from `activemask`; it never launches these.
+#[cfg(not(feature = "optix-programs"))]
 #[cuda_device::kernel]
 pub unsafe fn bh_geodesic_single(
     out_image: *mut Vec4,
@@ -3795,6 +3798,8 @@ pub unsafe fn bh_geodesic_single(
 
 /// `bh_geodesic_single` for thermal intensity alone: no polarization view and no hot
 /// flow, so `sample_plasma` never reads the screen vector (checklist P1.2).
+// OptiX rejects a `shfl.sync` mask that is not from `activemask`; it never launches these.
+#[cfg(not(feature = "optix-programs"))]
 #[cuda_device::kernel]
 pub unsafe fn bh_geodesic_scalar(
     out_image: *mut Vec4,
@@ -3822,6 +3827,7 @@ pub unsafe fn bh_geodesic_scalar(
 
 /// The tile block b (row-major) renders, `order[b]` (b itself when `order` is null),
 /// and this thread's pixel in it.
+#[cfg(not(feature = "optix-programs"))]
 #[inline(always)]
 fn ordered_pixel(order: *const u32, width: u32) -> (u32, u32, u32) {
     use cuda_device::thread::*;
@@ -3837,6 +3843,8 @@ fn ordered_pixel(order: *const u32, width: u32) -> (u32, u32, u32) {
 
 /// Raises `costs[tile]` to the warp's most iterations, unless `costs` is null; the warp
 /// is one 32-wide row of the tile.
+// OptiX rejects a `shfl.sync` mask that is not from `activemask`; it never launches these.
+#[cfg(not(feature = "optix-programs"))]
 #[inline(always)]
 fn record_tile_cost(costs: *mut u32, tile: u32, iterations: u32) {
     if costs.is_null() {
@@ -3875,43 +3883,60 @@ fn tile_bucket(cost: u32) -> u32 {
     (TILE_BUCKETS - 2).saturating_sub(2 * octave + upper)
 }
 
-/// Counts the tiles in each cost bucket into `histogram` (zeroed by the caller).
+/// Counts the tiles in each cost bucket into `histogram` (zeroed by the caller). Lean
+/// proves the indexing in bounds and the counts race-free; the host must keep the
+/// `launch_contract` (`TileOrder::reorder`).
+#[cuda_device::launch_contract(domain = 1, block = (128, 1, 1), requires = (histogram.len() >= 32))]
+#[cuda_device::verify(no_oob_idx(costs, histogram), no_data_race(histogram))]
 #[cuda_device::kernel]
-pub unsafe fn bh_tile_histogram(costs: *const u32, histogram: *mut u32, tiles: u32) {
-    let tile = gid_x();
-    if tile >= tiles {
-        return;
+pub fn bh_tile_histogram(costs: &[u32], histogram: &mut [DeviceAtomicU32]) {
+    let tile = (cuda_device::thread::blockIdx_x() as usize) * (cuda_device::thread::blockDim_x() as usize)
+        + (cuda_device::thread::threadIdx_x() as usize);
+    if tile < costs.len() {
+        // `& 31` changes nothing (buckets are below 32) but gives Lean the bound.
+        let bucket = (tile_bucket(costs[tile]) & (TILE_BUCKETS - 1)) as usize;
+        histogram[bucket].fetch_add(1, AtomicOrdering::Relaxed);
     }
-    let bucket = tile_bucket(unsafe { *costs.add(tile as usize) });
-    atomic_add_u32(unsafe { histogram.add(bucket as usize) }, 1);
 }
 
 /// Orders the tiles costliest bucket first from `bh_tile_histogram`'s counts, using
 /// `cursors` (zeroed by the caller) to place tiles within a bucket, and zeroes `costs`
 /// for the next frame. Order within a bucket follows the atomics, not the tile index.
+/// Lean proves the indexing in bounds, each `costs` slot written by its own thread and
+/// the atomics race-free. Slots come from an atomic counter, which Lean cannot see is
+/// unique, so `order` takes atomic stores.
+#[cuda_device::launch_contract(
+    domain = 1,
+    block = (128, 1, 1),
+    requires = (histogram.len() >= 32, cursors.len() >= 32, order.len() >= costs.len()),
+)]
+#[cuda_device::verify(
+    no_oob_idx(costs, histogram, cursors, order),
+    disjoint_writes(costs),
+    no_data_race(cursors, order)
+)]
 #[cuda_device::kernel]
-pub unsafe fn bh_tile_order(
-    costs: *mut u32,
-    histogram: *const u32,
-    cursors: *mut u32,
-    order: *mut u32,
-    tiles: u32,
+pub fn bh_tile_order(
+    costs: &mut [u32],
+    histogram: &[u32],
+    cursors: &mut [DeviceAtomicU32],
+    order: &mut [DeviceAtomicU32],
 ) {
-    let tile = gid_x();
-    if tile >= tiles {
-        return;
-    }
-    let bucket = tile_bucket(unsafe { *costs.add(tile as usize) });
-    let mut start = 0u32;
-    let mut b = 0u32;
-    while b < bucket {
-        start += unsafe { *histogram.add(b as usize) };
-        b += 1;
-    }
-    let slot = start + atomic_add_u32(unsafe { cursors.add(bucket as usize) }, 1);
-    unsafe {
-        *order.add(slot as usize) = tile;
-        *costs.add(tile as usize) = 0;
+    let tile = (cuda_device::thread::blockIdx_x() as usize) * (cuda_device::thread::blockDim_x() as usize)
+        + (cuda_device::thread::threadIdx_x() as usize);
+    if tile < costs.len() {
+        let bucket = (tile_bucket(costs[tile]) & (TILE_BUCKETS - 1)) as usize;
+        let mut start = 0u32;
+        let mut b = 0usize;
+        while b < bucket {
+            start += histogram[b];
+            b += 1;
+        }
+        let slot = (start + cursors[bucket].fetch_add(1, AtomicOrdering::Relaxed)) as usize;
+        if slot < order.len() {
+            order[slot].store(tile as u32, AtomicOrdering::Relaxed);
+        }
+        costs[tile] = 0;
     }
 }
 

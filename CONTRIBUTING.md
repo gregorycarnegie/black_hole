@@ -43,18 +43,19 @@ python tools/cuda/build.py
 
 The first line of the PTX records a hash of its sources. The `ptx_matches_cuda_oxide_kernel_sources` test fails if the kernels changed and the PTX was not regenerated.
 
-cuda-oxide runs on Linux, and on Windows `build.py` runs it in WSL. Install it in that environment, pinned to the revision this project uses:
+cuda-oxide runs natively on Linux and on Windows (MSVC). Install it pinned to the release this project uses (v0.5.0), then build its codegen backend:
 
 ```bash
-cargo install --git https://github.com/NVIDIA/cuda-rust.git \
-  --rev e027ac324f663e8408c13c116d7dddd58d5e8daf cargo-oxide
+cargo install --locked --git https://github.com/NVIDIA/cuda-rust.git \
+  --rev 32b93c104dc6e6445a9884f8e16f4862f2da951f cargo-oxide
+cd tools/cuda/oxide && cargo oxide setup
 ```
 
-[`tools/cuda/oxide/rust-toolchain.toml`](tools/cuda/oxide/rust-toolchain.toml) pins the nightly toolchain that it needs.
+On Windows it needs the CUDA Toolkit 13.0 or later, the Visual Studio Build Tools, LLVM (`libclang.dll`, with its `bin` folder on `PATH`) and `libffi:x64-windows` from vcpkg; see the [cuda-oxide Windows guide](https://github.com/NVIDIA/cuda-rust/blob/main/cuda-oxide/cuda-oxide-book/getting-started/windows.md). `cargo oxide doctor` checks the setup. `bh_tile_histogram` and `bh_tile_order` carry `#[verify]` attributes, so every kernel build proves their bounds and race freedom in Lean 4. Install [elan](https://github.com/leanprover/elan) before `cargo oxide setup`; it fetches the Lean version that cuda-oxide pins. If you change those kernels or their launch in `TileOrder::reorder`, keep the host side within their `#[launch_contract]`. [`tools/cuda/oxide/rust-toolchain.toml`](tools/cuda/oxide/rust-toolchain.toml) pins the Rust toolchain that it needs.
 
 ## Changing the OptiX programs
 
-The OptiX programs in [`tools/optix/programs.rs`](tools/optix/programs.rs) are also built with cuda-oxide. Build them from `tools/optix` (on Windows, inside WSL) and commit the regenerated `black_hole_optix_programs.ptx`:
+The OptiX programs in [`tools/optix/programs.rs`](tools/optix/programs.rs) are also built with cuda-oxide. Build them from `tools/optix` and commit the regenerated `black_hole_optix_programs.ptx`:
 
 ```bash
 cargo oxide build --arch sm_80

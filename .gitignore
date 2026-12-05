@@ -5,6 +5,7 @@
 /tools/cuda/oxide/*.ptx
 /tools/optix/target/
 /tools/optix/*.ll
+*.oxide-pipeline.lock
 
 ##### Claude Code
 .claude/
