@@ -21,3 +21,4 @@ mutants.out*/
 
 ##### Python verification
 __pycache__/
+/.venv/

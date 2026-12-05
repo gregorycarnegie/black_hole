@@ -23,8 +23,10 @@ import warnings
 
 import numpy as np
 
+with warnings.catch_warnings(action="ignore"):
+    import colour
+
 warnings.filterwarnings("ignore")
-import colour  # noqa: E402
 
 CMFS = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
 WAVELENGTH = CMFS.wavelengths * 1e-9

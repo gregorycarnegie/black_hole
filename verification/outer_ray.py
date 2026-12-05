@@ -41,18 +41,17 @@ def trace(seeds, fraction):
     state = np.column_stack((seeds[:,0,:3],seeds[:,1],seeds[:,2])).astype(float)
     affine=np.zeros(len(seeds))
     for iteration in range(1000):
-        r, _, inv, _ = geometry(state[:,:3])
+        r, _, _, _ = geometry(state[:,:3])
         active = r>120+1e-8
         if not active.any(): break
         s=state[active]
-        k=np.einsum("nij,nj->ni",inv[active],s[:,3:7])
         # Use a conservative radial-speed bound in this admitted outer segment.
         h=np.minimum(fraction*r[active],(r[active]-120)/1.1)[:,None]
         b1=rhs(s);b2=rhs(s+h*b1/2);b3=rhs(s+h*b2/2);b4=rhs(s+h*b3)
         affine[active]+=h[:,0]
         state[active]=s+h/6*(b1+2*b2+2*b3+b4)
     else: raise ValueError("Outer segment exceeded its step budget")
-    r,g,inv,_=geometry(state[:,:3])
+    _,g,inv,_=geometry(state[:,:3])
     p,f=state[:,3:7],state[:,7:11]
     k=np.einsum("nij,nj->ni",inv,p)
     null=np.max(np.abs(np.einsum("ni,ni->n",p,k)))

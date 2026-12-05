@@ -1,0 +1,6 @@
+# Optional packages for the standalone checks (check_color.py, check_transfer_cell.py)
+# and curvature_certificates.py. CI needs only requirements-data.txt.
+-r requirements-data.txt
+colour-science==0.4.7
+mpmath==1.3.0
+sympy==1.14.0
