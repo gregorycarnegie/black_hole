@@ -813,8 +813,8 @@ fn load_skyboxes(
     });
 }
 
-/// Press B to cycle through the loaded HDR skyboxes; in the network view B moves a
-/// mouth instead, and only the gamepad's A cycles them.
+/// Press B (gamepad A) to cycle through the loaded HDR skyboxes; in the network view,
+/// where B moves a mouth, the key is 0.
 fn cycle_skybox(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
@@ -826,7 +826,8 @@ fn cycle_skybox(
     let gamepad_pressed_a =
         active_gamepad(&gamepads).is_some_and(|gamepad| gamepad.just_pressed(GamepadButton::South));
     let network = view.is_some_and(|v| v.mode == crate::bridge::SimulationView::MouthNetwork);
-    if (keys.just_pressed(KeyCode::KeyB) && !network) || gamepad_pressed_a {
+    let key = if network { KeyCode::Digit0 } else { KeyCode::KeyB };
+    if keys.just_pressed(key) || gamepad_pressed_a {
         set.current = (set.current + 1) % set.handles.len();
         active.0 = set.handles[set.current].clone();
         cam.is_moving = true; // reset TAA history
@@ -1361,6 +1362,28 @@ mod tests {
         );
         assert_eq!(app.world().resource::<SkyboxImage>().0, handles[expected]);
         assert!(app.world().resource::<OrbitalCamera>().is_moving);
+    }
+
+    #[test]
+    fn the_network_view_cycles_skyboxes_with_0_not_b() {
+        let mut images = Assets::<Image>::default();
+        let handles: Vec<_> = (0..2).map(|_| images.add(Image::default())).collect();
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<OrbitalCamera>()
+            .insert_resource(SkyboxImage(handles[0].clone()))
+            .insert_resource(SkyboxSet {
+                handles,
+                current: 0,
+            })
+            .insert_resource({
+                let mut view = crate::bridge::BridgeView::default();
+                view.mode = crate::bridge::SimulationView::MouthNetwork;
+                view
+            })
+            .add_systems(Update, cycle_skybox);
+        assert_eq!(press_once::<SkyboxSet>(&mut app, KeyCode::KeyB).current, 0);
+        assert_eq!(press_once::<SkyboxSet>(&mut app, KeyCode::Digit0).current, 1);
     }
 
     /// The generated checker texture, built once for every test that inspects it.

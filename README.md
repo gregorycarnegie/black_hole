@@ -58,7 +58,7 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | N               | Toggle binary black holes                      |
 | G               | Toggle Newtonian n-body motion (moves the debug bodies; light bending is always on) |
 | O               | Toggle debug bodies                            |
-| B               | Cycle HDR skybox (in the network view B moves a mouth; gamepad A still cycles) |
+| B               | Cycle HDR skybox (0 in the network view, where B moves a mouth) |
 | `,` / `.`       | Decrease / increase max geodesic iterations    |
 | H               | Toggle iteration-count heatmap                 |
 | K               | Cycle the orbiting-body swarm: off, 256, 1024, 4096 bodies |
