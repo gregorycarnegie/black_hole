@@ -98,8 +98,10 @@ pub fn kerr_isco_radius(spin: f32) -> f32 {
 pub fn kerr_isco_radius_rg(spin: f32) -> f32 {
     let a = spin.clamp(-KERR_SPIN_LIMIT, KERR_SPIN_LIMIT);
     let abs_a = a.abs();
-    let q = (1.0 + abs_a).cbrt();
-    let r = (1.0 - abs_a).cbrt();
+    // Not `f32::cbrt`: it calls the platform `cbrtf`, and Windows' is 2.6 u out,
+    // beyond the 2 u that `Binary32Bounds.lean` assumes.
+    let q = libm::cbrtf(1.0 + abs_a);
+    let r = libm::cbrtf(1.0 - abs_a);
     let gap = 2.0 * abs_a / (q * q + q * r + r * r);
     let three_minus_z1 = (q + r) * gap * gap;
     let z1 = 3.0 - three_minus_z1;

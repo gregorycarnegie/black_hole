@@ -2074,6 +2074,7 @@ dependencies = [
  "cudarc",
  "googletest",
  "libloading 0.9.1",
+ "libm",
  "mutants 0.0.4",
  "num-bigint 0.5.1",
  "num-rational",

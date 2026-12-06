@@ -15,8 +15,9 @@ overflow: every `+`, `-`, `*`, `/` and `sqrt` result `y` of an exact operation
 on computed operands `x` satisfies `|y - x| ≤ u|x| + η`, with `u = 2⁻²⁴` and
 `η = 2⁻¹⁴⁹` covering gradual underflow. Rust guarantees correctly rounded
 `f32` arithmetic and `sqrt` and does not contract them into fused operations.
-Rust does not specify `cbrt`; its result is modelled by a separate relative
-error `cbrtError = 2⁻²³` (one unit in the last place), which
+Rust does not specify `cbrt`, so the ISCO calls the `libm` crate's `cbrtf`
+(the Windows CRT's misses this bound by 0.6 u). Its result is modelled by a
+separate relative error `cbrtError = 2⁻²³` (one unit in the last place), which
 `tests/exhaustive_binary32.rs` checks for every input the ISCO uses.
 
 The clamp limit is the binary32 value nearest 0.999, `16760439 / 2²⁴`. NaN and

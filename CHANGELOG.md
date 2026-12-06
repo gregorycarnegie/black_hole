@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The binary32 cube root of the ISCO calculation is now `libm::cbrtf`, the same on every platform. Before, `f32::cbrt` called the platform `cbrtf`. On Windows that is the UCRT's, which is 2.6 u out, so the 2 u assumed by `Binary32Bounds.lean` (obligation F1) failed and `tests/exhaustive_binary32.rs` measured ISCO errors of 21.4 u. Windows now measures 1.0 u, 6.2 u (horizon) and 17.2 u (ISCO), the same as x86_64 Linux.
+
 ## 0.6.2 - 2026-12-05
 
 ### Changed

@@ -10,8 +10,9 @@
 //! The binary64 references use the same cancellation-free formulas. The
 //! Lean theorems in `verification/BlackHole/Binary32Bounds.lean` bound their
 //! own rounding error below 10⁻¹³ relative, far inside the margins used here.
-//! The asserted limits are the measured maxima on x86_64 with Rust's libm
-//! `cbrtf`, rounded up; the Lean bounds are the platform-independent ones.
+//! The asserted limits are the measured maxima with the `libm` crate's
+//! `cbrtf`, which the ISCO uses on every platform, rounded up; the Lean bounds
+//! are the platform-independent ones.
 
 use black_hole::physics::{kerr_horizon_radius_rg, kerr_isco_radius_rg};
 use std::thread;
@@ -74,7 +75,8 @@ fn scan(start: u64, stride: u64) -> Worst {
     worst
 }
 
-/// The Lean model admits a platform `cbrtf` with relative error at most 2⁻²³.
+/// The Lean model admits a `cbrtf` with relative error at most 2⁻²³; this checks
+/// `libm::cbrtf`, the one the ISCO calls.
 /// The ISCO only takes cube roots of `fl(1 + a)` and `fl(1 - a)` for
 /// `0 ≤ a ≤ 0.999`, which lie in `[1 - 0.999_f32, 2]`; check every one.
 #[test]
@@ -86,7 +88,7 @@ fn cbrt_meets_the_lean_hypothesis() {
     for bits in low..=high {
         let x = f32::from_bits(bits);
         let exact = (x as f64).cbrt();
-        worst = worst.max(((x.cbrt() as f64 - exact) / exact).abs());
+        worst = worst.max(((libm::cbrtf(x) as f64 - exact) / exact).abs());
     }
     println!("cbrtf {:.3} u", worst / UNIT);
     // 2⁻²³ = 2 u, less a margin for the binary64 reference.
