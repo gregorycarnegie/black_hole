@@ -590,24 +590,52 @@ This section compares `bh_multi_throat` ([verification/multi-throat.md](verifica
 | Four throats | 3.67–4.12 | 4.16–4.99 | 1.53–1.57 |
 | Five throats | 3.76–4.05 | 4.24–4.91 | 4.14–4.25 |
 
-**Registers.** 52 per thread for `bh_wormhole` and 63 for `bh_multi_throat`. Neither uses local memory.
+**Throat close-ups.** The benchmark also times each preset 0.2 outside its outermost throat, looking in (one run): double throat (l = 4.2) 1.22 ms, asymmetric (4.9) 1.21 ms, three throats (5.5) 1.92 ms, four (7.5) 2.80 ms, five (12.5) 3.62 ms, and the one-throat presets (l = 0.2) 0.91–0.93 ms.
 
-**Ellis regression.** None. Apart from relabelled branch targets, the Ellis kernel's PTX is identical before and after this change.
+**Throughput.** At 960×540 the exterior double throat traces 518,400 rays in 1.6–2.0 ms, about 260–330 million rays per second, against about 590–630 million for Ellis.
+
+**Registers.** 52 per thread for `bh_wormhole` and 63 for `bh_multi_throat`. Neither uses local memory. Occupancy was not measured separately.
+
+**Per-step arithmetic.** The metric already computes one reciprocal per bump and uses it for both Q and Q'/2, and the right-hand side divides once, for b/Q. The geometry descriptor is uploaded only when it changes, and nothing is allocated per pixel.
+
+**Ellis and Kerr regression.** None from this view. With register numbers and branch labels ignored, the PTX of `bh_wormhole`, `bh_geodesic`, `bh_geodesic_single` and `bh_geodesic_scalar` is instruction for instruction the same before and after the multi-throat commit (1f7a609 against 59c50dc). The Kerr kernels changed only in the separate vacuum-leg commit, measured at +0.5% to +2.3% at 960×540, within the 5% budget (see "Vacuum-leg polar phase").
 
 **Against the budget.** The spec allows the exterior double throat at most 2× the Ellis per-ray cost. It measures 1.93–2.30×, so it is at the limit and above it in two of three runs.
 
 **Same scene.** The Ellis limit renders exactly the Ellis scene. There, the general metric and classification cost 23–33% more per frame.
 
-**Why the double throat costs more (not measured).** Its throat impact is b = 8, against b = 4 for Ellis. A larger share of the frame therefore crosses to the other end, which is the longer path, and this is the likely reason for the rest of the overhead. Per-ray step counts were not recorded.
+**Why the double throat costs more.** `multi_throat_ray_statistics` runs the shared trace code on the host for every fourth pixel of the benchmark's rays (the GPU runs the same code, so the step counts are the GPU's):
+
+| Scene | Mean steps | p95 steps | +end | −end | Trapped | Critical |
+|-------|-----------:|----------:|-----:|-----:|--------:|---------:|
+| Ellis (`bh_wormhole`), l = 12 | 285 | 354 | 85.3% | 14.7% | — | 0 |
+| Ellis limit, l = 12 | 285 | 354 | 85.3% | 14.7% | 0 | 0 |
+| Double throat, l = 12 | 363 | 478 | 30.5% | 69.5% | 0 | 0 |
+| Double throat, l = 0 | 146 | 371 | 22.1% | 21.9% | 56.0% | 0.01% |
+| Double throat, l = 0, dust | 5,746 | 10,000 | 22.1% | 21.9% | 56.0% | 0.01% |
+| Asymmetric double throat, l = 12 | 415 | 589 | 43.0% | 57.0% | 0 | 0 |
+| Five throats, l = 12 | 405 | 462 | 0 | 100% | 0 | 0 |
+
+No ray in any preset ran out of budget or failed a numerical check, and the largest null residual was 2.7e-6. The Ellis limit takes exactly the Ellis steps, so its 1.23–1.33× is the general metric's cost per step. The double throat's b = 8 sends 69.5% of the frame through both throats, against 14.7% through the Ellis throat, which takes 1.27× the steps. Together these predict about 1.6×. The rest of the measured 1.93–2.30× is consistent with warp divergence between crossing and reflected rays (p95 478 against 354 steps), but that was not measured directly. With dust on, the cavity's trapped rays run the full step budget, as documented. Chains cost more per step because every step evaluates every bump.
+
+**Step size (checklist item: geometry-aware step).** Kept at h = 0.025 (|l| + scale). Across validated profiles, including narrow bumps displaced to |d| = 32 and chains whose extrema sit at |l| ≈ 30, the worst angle error against quadrature is 1.5e-4 rad: an extremum at d needs σ of at least about d/5 when k ≤ 16, so the step stays well inside every feature. Near a throat's critical impact the error is binary32 rounding amplified by the unstable ring, not truncation. The same RK4 in binary64 is off by only 4e-5 rad at |b/b_c − 1| = 1e-4, and halving or quartering the binary32 step makes the error worse (1.2e-3, then 5.3e-3 rad, against 2.1e-3). Compensated summation of l and p cut that case to 5e-4 rad, but cost about 10% of every frame when applied to every ray, 6% when switched per ray, and 33–55% as two specialised loops (66 registers). That ring of pixels is already inside the documented accuracy exclusion band, so none of these was adopted.
+
+**End to end.** `cargo run --release -- --profile-renderer --profile-view multi-throat` (or `ellis`), 800×600 window, default 50% render scale, no vsync, 60 frames per phase after 12 warm-up frames. Each frame is the full app frame, including the window and the accumulation pass. Ranges over three runs for the multi-throat view (one 96 ms hitch in the first run's moving phase is excluded from its p95):
+
+| Phase | Multi-throat median (ms) | p95 (ms) | Ellis median (ms) | p95 (ms) |
+|-------|-------------------------:|---------:|------------------:|---------:|
+| Still, accumulating | 4.37–4.89 | 6.11–9.22 | 3.91 | 5.69 |
+| Moving | 2.86–3.85 | 3.73–3.92 | 2.50 | 3.12 |
+| Moving, dust | 3.50–3.93 | 4.38–4.98 | 2.50 | 2.97 |
+| Moving, diagnostic view | 2.55–3.03 | 3.20–3.99 | 2.41 | 3.19 |
+
+The diagnostic view is the ray-outcome view for multi-throat and the step heatmap for Ellis.
+
+**A/B.** With `PINNED_PTX` set to an earlier `kernels.ptx`, `multi_throat_benchmark` also times that file's `bh_multi_throat` in current, pinned, pinned, current order. Adding the null residual to `Trace` measured within ±1% (the render kernel ignores it, and its instructions are unchanged apart from order).
 
 **N-throat scenes.** Cost grows with the number of bumps: each step evaluates every bump, and the escape radius grows with the outermost bump.
 
-**Not measured yet:**
-
-- p95 frame times and the end-to-end frame time;
-- step-count statistics and outcome fractions;
-- dust on, and the diagnostics view;
-- a matched rerun of the Kerr baseline.
+**Not measured:** occupancy beyond the register counts above.
 
 ## Experiment order
 

@@ -19,6 +19,7 @@ use bevy::{
 };
 
 use crate::{
+    bridge::{BridgeView, SimulationView},
     camera::{OrbitalCamera, update_orbital_camera},
     simulation::{
         BinaryBlackHoles, DiskConfig, DiskModel, KERR_SPIN, SimObjects, default_binary_spins,
@@ -64,6 +65,14 @@ impl RayProfile {
     }
 }
 
+/// `--profile-view ellis` or `--profile-view multi-throat` times that wormhole view
+/// instead of the Kerr scene: still, moving, moving with dust, and moving with the
+/// diagnostic view (outcomes, or the heatmap for Ellis). No ray CSV is written.
+#[derive(Resource)]
+struct Target(Option<SimulationView>);
+
+const WORMHOLE_PHASES: [&str; 4] = ["still", "moving", "moving, dust", "moving, diagnostic"];
+
 #[derive(Default)]
 struct Run {
     frame: usize,
@@ -72,7 +81,17 @@ struct Run {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<RayProfile>()
+    let args: Vec<_> = std::env::args().collect();
+    let target = args
+        .iter()
+        .position(|arg| arg == "--profile-view")
+        .map(|i| match args.get(i + 1).map(String::as_str) {
+            Some("ellis") => SimulationView::Ellis,
+            Some("multi-throat") => SimulationView::MultiThroat,
+            other => panic!("--profile-view takes ellis or multi-throat, not {other:?}"),
+        });
+    app.insert_resource(Target(target))
+        .init_resource::<RayProfile>()
         .insert_resource(WinitSettings::continuous())
         .add_plugins(ExtractResourcePlugin::<RayProfile>::default())
         .add_systems(PreUpdate, profile_frame.after(update_orbital_camera));
@@ -85,8 +104,11 @@ pub(crate) fn install(app: &mut App) {
     );
 }
 
+#[allow(clippy::too_many_arguments)] // Bevy system parameters
 fn profile_frame(
     mut run: Local<Run>,
+    target: Res<Target>,
+    mut view: ResMut<BridgeView>,
     mut cam: ResMut<OrbitalCamera>,
     mut disk: ResMut<DiskConfig>,
     mut binary: ResMut<BinaryBlackHoles>,
@@ -97,6 +119,13 @@ fn profile_frame(
     let frame = run.frame;
     let now = Instant::now();
     let previous = run.previous.replace(now);
+
+    if let Some(mode) = target.0 {
+        profile_wormhole(
+            &mut run, mode, &mut view, &mut cam, previous, now, &mut exit,
+        );
+        return;
+    }
 
     if frame == 0 {
         cam.radius = 24.0;
@@ -137,6 +166,63 @@ fn profile_frame(
         }
     } else if frame >= PHASE_FRAMES {
         cam.azimuth = (frame - PHASE_FRAMES + 1) as f64 * 0.01;
+        cam.is_moving = true;
+    }
+    run.frame += 1;
+}
+
+/// Records the preceding frame's time once it is past the warm-up of its phase, and
+/// prints the phase's median and p95 when the phase ends.
+fn record(run: &mut Run, name: &str, previous: Option<Instant>, now: Instant, phases: usize) {
+    let frame = run.frame;
+    if let Some(previous) = previous.filter(|_| (1..=phases * PHASE_FRAMES).contains(&frame)) {
+        if (frame - 1) % PHASE_FRAMES >= WARMUP {
+            run.samples.push((now - previous).as_secs_f64() * 1000.0);
+        }
+        if frame.is_multiple_of(PHASE_FRAMES) {
+            run.samples.sort_unstable_by(f64::total_cmp);
+            let median = (run.samples[SAMPLES / 2 - 1] + run.samples[SAMPLES / 2]) * 0.5;
+            let p95 = run.samples[(SAMPLES * 95).div_ceil(100) - 1];
+            println!("{name}: {SAMPLES} frames, median {median:.2} ms, p95 {p95:.2} ms");
+            run.samples.clear();
+        }
+    }
+}
+
+fn profile_wormhole(
+    run: &mut Run,
+    mode: SimulationView,
+    view: &mut BridgeView,
+    cam: &mut OrbitalCamera,
+    previous: Option<Instant>,
+    now: Instant,
+    exit: &mut MessageWriter<AppExit>,
+) {
+    let frame = run.frame;
+    if frame > 0 {
+        let name = WORMHOLE_PHASES[(frame - 1) / PHASE_FRAMES % WORMHOLE_PHASES.len()];
+        record(run, name, previous, now, WORMHOLE_PHASES.len());
+    }
+    if frame >= WORMHOLE_PHASES.len() * PHASE_FRAMES {
+        exit.write(AppExit::Success);
+        return;
+    }
+    let phase = frame / PHASE_FRAMES;
+    if frame.is_multiple_of(PHASE_FRAMES) {
+        // Every phase starts from the same pose and settings.
+        view.mode = mode;
+        view.matter_enabled = phase == 2;
+        view.matter_time = 0.0;
+        view.throats.observer = crate::throats::Observer::new(12.0);
+        view.throats.outcomes = phase == 3 && mode == SimulationView::MultiThroat;
+        cam.debug_heatmap = phase == 3 && mode == SimulationView::Ellis;
+        cam.azimuth = 0.0;
+        cam.is_moving = true;
+    }
+    if phase > 0 {
+        // Turn the camera a little every frame, so no frame reuses the last.
+        cam.azimuth += 0.01;
+        view.throats.observer.orbit(0.01, 0.0);
         cam.is_moving = true;
     }
     run.frame += 1;

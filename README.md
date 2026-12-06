@@ -76,6 +76,18 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | Right stick      | Adjust selected-hole spin-axis X / Y        |
 | RB / LB          | Increase / decrease selected-hole spin-axis Z |
 
+In the multi-throat wormhole the controller drives the wormhole camera instead:
+
+| Input            | Action                                      |
+|------------------|---------------------------------------------|
+| Left stick       | Orbit                                       |
+| Right stick      | Look around                                 |
+| RT / LT          | Move forward / back along l                 |
+| D-pad up/down    | Increase / decrease k = C/σ²                |
+| D-pad right      | Next preset                                 |
+| RB / LB          | Jump to the next throat or equator / turn around |
+| B                | Ray-outcome view                            |
+
 ## Running
 
 ### Requirements
@@ -111,6 +123,7 @@ Pass options after `--`, for example `cargo run --release -- --full-trace`.
 | `--band-legs` | Single thin disk only, experimental: also carries rays analytically inside that sphere until they reach the band around the disk. About half the steps, but no faster on the tested GPU. |
 | `--rk4-controller` | All scenes: uses the earlier step-doubling RK4 controller instead of the default Dormand–Prince 5(4) one. About twice as slow; kept for one release. |
 | `--profile-renderer` | Runs a fixed benchmark and writes per-ray diagnostics to `target/renderer-rays*.csv`, then exits. |
+| `--profile-view ellis` / `multi-throat` | With `--profile-renderer`: times end-to-end frames in that wormhole view instead (still, moving, with dust, with the diagnostic view), then exits. |
 | `--optix` | In an RTX build (below), starts with the RTX button on. |
 
 [`RENDERING_PERFORMANCE.md`](RENDERING_PERFORMANCE.md) has the measurements behind the experiments.

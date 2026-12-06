@@ -221,10 +221,14 @@ pub struct Integrated {
     pub l_max: f64,
     /// Largest |p² + b²/Q - 1| over accepted steps.
     pub residual: f64,
+    /// Dust emission ∫ n(l, t - λ) / [γ(1 + v p)] dλ when an observer time was given.
+    pub intensity: f64,
 }
 
-/// Adaptive Dormand–Prince 5(4) in binary64 on (l, p, φ, λ), stopping exactly at
-/// |l| = cutoff on an outgoing leg or at affine length `budget`.
+/// Adaptive Dormand–Prince 5(4) in binary64 on (l, p, φ, λ, I), stopping exactly at
+/// |l| = cutoff on an outgoing leg or at affine length `budget`. With an observer time
+/// t, I integrates the test-dust emission at retarded time t - λ (v = -1/2).
+#[allow(clippy::too_many_arguments)]
 pub fn integrate(
     profile: &Profile,
     l0: f64,
@@ -233,6 +237,7 @@ pub fn integrate(
     cutoff: f64,
     budget: f64,
     tolerance: f64,
+    observer_time: Option<f64>,
 ) -> Integrated {
     // The system is autonomous, so the nodes c_i are not needed.
     const A: [[f64; 6]; 7] = [
@@ -274,17 +279,31 @@ pub fn integrate(
         22.0 / 525.0,
         -1.0 / 40.0,
     ];
-    let f = |y: [f64; 4]| {
+    let speed = -0.5_f64;
+    let gamma = 1.0 / (1.0 - speed * speed).sqrt();
+    let pulse = profile.pulse;
+    let f = |y: [f64; 5]| {
         let q = profile.q(y[0]);
         let rate = b / q;
-        [y[1], rate * rate * profile.half_dq(y[0]), rate, 1.0]
+        let emission = observer_time.map_or(0.0, |t| {
+            let label = (y[0] - speed * (t - y[3]) - pulse.center) / pulse.width;
+            let density = pulse.amplitude / (q * (1.0 + label * label).powi(2));
+            density / (gamma * (1.0 + speed * y[1]))
+        });
+        [
+            y[1],
+            rate * rate * profile.half_dq(y[0]),
+            rate,
+            1.0,
+            emission,
+        ]
     };
-    let step = |y: [f64; 4], h: f64| {
-        let mut k = [[0.0; 4]; 7];
+    let step = |y: [f64; 5], h: f64| {
+        let mut k = [[0.0; 5]; 7];
         for i in 0..7 {
             let mut stage = y;
             for (j, kj) in k.iter().enumerate().take(i) {
-                for c in 0..4 {
+                for c in 0..5 {
                     stage[c] += h * A[i][j] * kj[c];
                 }
             }
@@ -292,7 +311,7 @@ pub fn integrate(
         }
         let mut next = y;
         let mut error = 0.0_f64;
-        for c in 0..4 {
+        for c in 0..5 {
             // The last row of A holds the fifth-order weights (FSAL).
             next[c] += h * (0..6).map(|i| A[6][i] * k[i][c]).sum::<f64>();
             let e = h * (0..7).map(|i| E[i] * k[i][c]).sum::<f64>();
@@ -300,7 +319,7 @@ pub fn integrate(
         }
         (next, error)
     };
-    let mut y = [l0, p0, 0.0, 0.0];
+    let mut y = [l0, p0, 0.0, 0.0, 0.0];
     let mut h = 1e-3 * (1.0 + l0.abs());
     let mut out = Integrated {
         end: 0,
@@ -310,6 +329,7 @@ pub fn integrate(
         l_min: l0,
         l_max: l0,
         residual: 0.0,
+        intensity: 0.0,
     };
     while y[3] < budget {
         h = h.min(budget - y[3]);
@@ -350,5 +370,6 @@ pub fn integrate(
     }
     out.angle = y[2];
     out.affine = y[3];
+    out.intensity = y[4];
     out
 }

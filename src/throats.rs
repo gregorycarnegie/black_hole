@@ -14,6 +14,7 @@ use black_hole::wormhole::{Extremum, Profile, Validated, presets};
 use crate::{
     bridge::{BridgeView, SimulationView},
     camera::OrbitalCamera,
+    controller::{active_gamepad, axis, stick},
 };
 
 /// Largest |l| the camera may reach, well outside every preset's extrema.
@@ -228,7 +229,8 @@ impl ThroatView {
             "Multi-throat wormhole: {name} | camera l={:+.2} facing {} | Dust {matter}\n\
              Throats ({}): {} - R = critical impact b{separation}\n\
              Anti-throats: {} | {parameters}{}\n\
-             Prescribed metric, no horizon. V outcomes: blue +end, orange -end, green trapped, magenta critical, red budget, yellow numerical",
+             Prescribed metric, no horizon. V outcomes: blue +end, orange -end, green trapped, magenta critical, red budget, yellow numerical\n\
+             Plot: R(l), blue camera, green throats, yellow anti-throats, orange |dR/dl| > 1 (no Euclidean embedding)",
             o.l,
             if o.forward.dot(o.normal) < 0.0 {
                 "-l"
@@ -304,6 +306,137 @@ pub fn spawn_buttons(panel: &mut ChildSpawnerCommands) {
                 });
             }
         });
+    panel.spawn((
+        ThroatPlot,
+        ImageNode::default(),
+        Node {
+            width: Val::Px(PLOT_SIZE.0 as f32),
+            height: Val::Px(PLOT_SIZE.1 as f32),
+            margin: UiRect::top(Val::Px(4.0)),
+            display: Display::None,
+            ..default()
+        },
+    ));
+}
+
+/// Pixel size of the areal-radius plot in the panel.
+const PLOT_SIZE: (u32, u32) = (240, 72);
+
+/// The panel's areal-radius plot.
+#[derive(Component)]
+pub struct ThroatPlot;
+
+/// RGBA plot of R(l) = √Q over |l| <= `range`, R scaled to the plot height. The curve
+/// is white where an equatorial Euclidean embedding exists, |dR/dl| = |Q'|/(2√Q) <= 1,
+/// and orange where it does not: z'(l) = ±√(1 - R'²) has no real value there, so the
+/// region is labelled rather than clamped. Throats are green ticks, anti-throats yellow,
+/// and the camera's l a blue line. Returns the pixels and whether any column is
+/// non-embeddable.
+pub fn profile_plot(g: &Validated, camera_l: f64, range: f64) -> (Vec<u8>, bool) {
+    let (width, height) = (PLOT_SIZE.0 as usize, PLOT_SIZE.1 as usize);
+    let mut pixels = vec![0_u8; width * height * 4];
+    let mut put = |x: usize, y: usize, rgba: [u8; 4]| {
+        pixels[(y * width + x) * 4..][..4].copy_from_slice(&rgba);
+    };
+    let l_of = |x: usize| -range + (x as f64 + 0.5) / width as f64 * 2.0 * range;
+    let column = |l: f64| ((l + range) / (2.0 * range) * width as f64) as usize;
+    let top = (0..width)
+        .map(|x| g.profile.q(l_of(x)).sqrt())
+        .fold(0.0, f64::max);
+    let row = |radius: f64| {
+        let y = (height - 1) as f64 * (1.0 - radius / top);
+        (y.round() as usize).min(height - 1)
+    };
+    if camera_l.abs() < range {
+        for y in 0..height {
+            put(column(camera_l), y, [40, 120, 255, 255]);
+        }
+    }
+    let mut non_embeddable = false;
+    let mut previous = None;
+    for x in 0..width {
+        let l = l_of(x);
+        let q = g.profile.q(l);
+        let slope = g.profile.half_dq(l) / q.sqrt();
+        let embeddable = slope.abs() <= 1.0;
+        non_embeddable |= !embeddable;
+        let color = if embeddable {
+            [235, 235, 235, 255]
+        } else {
+            [255, 140, 30, 255]
+        };
+        // Fill down to the previous column's row so steep parts stay connected.
+        let y = row(q.sqrt());
+        let (from, to) = previous.map_or((y, y), |p: usize| (y.min(p), y.max(p)));
+        for yy in from..=to {
+            put(x, yy, color);
+        }
+        previous = Some(y);
+    }
+    for extremum in &g.extrema {
+        if extremum.l.abs() < range {
+            let y = row(extremum.radius());
+            let color = if extremum.throat {
+                [60, 220, 90, 255]
+            } else {
+                [240, 220, 40, 255]
+            };
+            for yy in y.saturating_sub(4)..=(y + 4).min(height - 1) {
+                put(column(extremum.l), yy, color);
+            }
+        }
+    }
+    (pixels, non_embeddable)
+}
+
+/// Redraws the plot when the geometry or the camera's l changes.
+pub fn draw_throat_plot(
+    view: Res<BridgeView>,
+    mut images: ResMut<Assets<Image>>,
+    mut plots: Query<(&mut ImageNode, &mut Node), With<ThroatPlot>>,
+    mut drawn: Local<Option<(Profile, f64)>>,
+    // The plot's own image. A node's initial handle is Bevy's shared transparent
+    // image, which must never be written into.
+    mut own: Local<Option<Handle<Image>>>,
+) {
+    let visible = view.mode == SimulationView::MultiThroat;
+    let throats = &view.throats;
+    let key = (throats.geometry.profile.clone(), throats.observer.l);
+    for (mut image, mut node) in &mut plots {
+        node.display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if !visible || (drawn.as_ref() == Some(&key) && own.as_ref() == Some(&image.image)) {
+            continue;
+        }
+        let (pixels, _) = profile_plot(
+            &throats.geometry,
+            throats.observer.l,
+            // The camera always inside, with a margin.
+            1.25 * throats.landmarks()[0].max(throats.observer.l.abs()),
+        );
+        if let Some(handle) = own.as_ref()
+            && let Some(mut existing) = images.get_mut(handle)
+        {
+            existing.data = Some(pixels);
+        } else {
+            *own = Some(images.add(Image::new(
+                bevy::render::render_resource::Extent3d {
+                    width: PLOT_SIZE.0,
+                    height: PLOT_SIZE.1,
+                    depth_or_array_layers: 1,
+                },
+                bevy::render::render_resource::TextureDimension::D2,
+                pixels,
+                bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+                bevy::asset::RenderAssetUsages::default(),
+            )));
+        }
+        image.image = own.clone().unwrap();
+        *drawn = Some(key.clone());
+    }
 }
 
 pub fn apply(view: &mut ThroatView, action: ThroatAction) {
@@ -317,6 +450,45 @@ pub fn apply(view: &mut ThroatView, action: ThroatAction) {
 }
 
 const ORBIT_SPEED: f64 = 0.005;
+/// Stick turn rate in rad/s, as for the orbital camera.
+const GAMEPAD_TURN_SPEED: f64 = 1.8;
+
+/// Rate of travel along l, faster far from the throats.
+fn travel_rate(l: f64) -> f64 {
+    2.0 + 0.5 * l.abs()
+}
+
+/// Controller: left stick orbits, right stick looks, RT/LT move forward/back, D-pad
+/// up/down and right change k and the preset, RB jumps, LB turns around, B shows outcomes.
+pub fn apply_gamepad(view: &mut ThroatView, pad: &Gamepad, dt: f64) {
+    for (button, action) in [
+        (GamepadButton::DPadRight, ThroatAction::Preset),
+        (GamepadButton::DPadDown, ThroatAction::Edit(2, -0.25)),
+        (GamepadButton::DPadUp, ThroatAction::Edit(2, 0.25)),
+        (GamepadButton::RightTrigger, ThroatAction::Jump),
+        (GamepadButton::LeftTrigger, ThroatAction::Turn),
+        (GamepadButton::East, ThroatAction::Outcomes),
+    ] {
+        if pad.just_pressed(button) {
+            apply(view, action);
+        }
+    }
+    let turn = GAMEPAD_TURN_SPEED * dt;
+    let orbit = stick(pad.left_stick()).as_dvec2() * turn;
+    if orbit != bevy::math::DVec2::ZERO {
+        view.observer.orbit(orbit.x, orbit.y);
+    }
+    let look = stick(pad.right_stick()).as_dvec2() * turn;
+    if look != bevy::math::DVec2::ZERO {
+        view.observer.look(look.x, -look.y);
+    }
+    let travel = axis(pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0))
+        - axis(pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0));
+    if travel != 0.0 {
+        let rate = travel_rate(view.observer.l);
+        view.observer.advance(f64::from(travel) * rate * dt);
+    }
+}
 
 #[allow(clippy::too_many_arguments)] // Bevy system parameters
 pub fn update_throat_controls(
@@ -328,11 +500,15 @@ pub fn update_throat_controls(
     mut view: ResMut<BridgeView>,
     cam: Res<OrbitalCamera>,
     buttons: Query<&ThroatAction, (Added<Pressed>, With<Button>)>,
+    gamepads: Query<&Gamepad>,
 ) {
     if view.mode != SimulationView::MultiThroat {
         return;
     }
     let throats = &mut view.throats;
+    if let Some(pad) = active_gamepad(&gamepads) {
+        apply_gamepad(throats, pad, time.delta_secs_f64());
+    }
     for (key, action) in [
         (KeyCode::KeyL, ThroatAction::Preset),
         (KeyCode::KeyY, ThroatAction::Edit(2, -0.25)),
@@ -356,7 +532,7 @@ pub fn update_throat_controls(
             throats.observer.look(delta.x, delta.y);
         }
     }
-    let rate = 2.0 + 0.5 * throats.observer.l.abs();
+    let rate = travel_rate(throats.observer.l);
     let held = f64::from(u8::from(keys.pressed(KeyCode::ArrowUp)))
         - f64::from(u8::from(keys.pressed(KeyCode::ArrowDown)));
     let step = held * rate * time.delta_secs_f64() + 0.5 * f64::from(scroll.delta.y);
@@ -462,6 +638,87 @@ mod tests {
         apply(&mut wide, ThroatAction::Preset);
         assert_eq!((wide.preset, wide.custom), (1, None));
         assert!(wide.status("off").contains("Single rational throat"));
+    }
+
+    #[test]
+    fn gamepad_moves_turns_and_edits_like_the_keys() {
+        let mut view = ThroatView::default();
+        let start = view.observer;
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadButton::RightTrigger2, 0.75);
+        pad.analog_mut().set(GamepadButton::LeftTrigger2, 0.25);
+        apply_gamepad(&mut view, &pad, 0.1);
+        let forward = 0.5 * travel_rate(start.l) * 0.1;
+        assert!((view.observer.l - (start.l - forward)).abs() < 1e-12);
+        assert_eq!(
+            (view.observer.forward, view.observer.up),
+            (start.forward, start.up)
+        );
+
+        // Right stick up looks up, keeping the position; the left stick orbits.
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadAxis::RightStickY, 1.0);
+        apply_gamepad(&mut view, &pad, 0.1);
+        assert!(view.observer.forward.dot(start.up) > 0.1 && orthonormal(&view.observer));
+        assert_eq!(view.observer.normal, start.normal);
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 0.5);
+        apply_gamepad(&mut view, &pad, 0.1);
+        assert!(view.observer.normal != start.normal && orthonormal(&view.observer));
+
+        // Inside the deadzone nothing moves.
+        let before = view.observer;
+        let mut idle = Gamepad::default();
+        idle.analog_mut().set(GamepadAxis::LeftStickX, 0.1);
+        idle.analog_mut().set(GamepadButton::RightTrigger2, 0.1);
+        apply_gamepad(&mut view, &idle, 0.1);
+        assert_eq!(view.observer, before);
+
+        // Buttons: k up, outcomes, turn, jump, preset.
+        let mut pad = Gamepad::default();
+        for button in [
+            GamepadButton::DPadUp,
+            GamepadButton::East,
+            GamepadButton::LeftTrigger,
+        ] {
+            pad.digital_mut().press(button);
+        }
+        apply_gamepad(&mut view, &pad, 0.0);
+        assert_eq!(view.custom, Some([4.0, 4.0, 4.25]));
+        assert!(view.outcomes);
+        assert_eq!(view.observer.forward, -before.forward);
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::RightTrigger);
+        pad.digital_mut().press(GamepadButton::DPadRight);
+        apply_gamepad(&mut view, &pad, 0.0);
+        assert_eq!((view.preset, view.custom), (1, None));
+    }
+
+    #[test]
+    fn profile_plot_marks_the_camera_throats_and_non_embeddable_regions() {
+        let pixel = |pixels: &[u8], x: usize, y: usize| {
+            let i = (y * PLOT_SIZE.0 as usize + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        // The one- and two-throat presets embed; the steep chains have |R'| > 1 parts.
+        let flags: Vec<bool> = presets()
+            .iter()
+            .map(|preset| profile_plot(&preset.profile.validate().unwrap(), 0.0, 36.0).1)
+            .collect();
+        assert_eq!(flags, [false, false, false, false, false, true, true, true]);
+        // Ellis: R' = l/√(l² + a²) < 1 everywhere, so the whole curve embeds.
+        let ellis = presets()[3].profile.validate().unwrap();
+        let (pixels, non_embeddable) = profile_plot(&ellis, 12.0, 36.0);
+        assert!(!non_embeddable);
+        assert!(!pixels.chunks(4).any(|p| p[..3] == [255, 140, 30]));
+        // The camera at l = 12 is a blue column at x = (12 + 36)/72 · 240 = 160.
+        assert_eq!(pixel(&pixels, 160, 0), [40, 120, 255]);
+        // The double throat's two throats are green ticks at l = ±4 (x = 106, 133).
+        let double = ThroatView::default();
+        let (pixels, _) = profile_plot(&double.geometry, 30.0, 36.0);
+        for x in [106, 133] {
+            assert!((0..PLOT_SIZE.1 as usize).any(|y| pixel(&pixels, x, y) == [60, 220, 90]));
+        }
     }
 
     #[test]

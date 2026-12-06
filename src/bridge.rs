@@ -22,7 +22,12 @@ impl Plugin for BridgePlugin {
             )
             .add_systems(
                 Update,
-                (draw_bridge, crate::throats::draw_throat_controls).after(BridgeInput),
+                (
+                    draw_bridge,
+                    crate::throats::draw_throat_controls,
+                    crate::throats::draw_throat_plot,
+                )
+                    .after(BridgeInput),
             );
     }
 }
@@ -553,7 +558,7 @@ mod tests {
                     BridgeAction::Toggle,
                 );
             });
-        // Multi-throat smoke scenes: both exteriors, a throat and the central cavity, with
+        // Multi-throat smoke scenes: both exteriors, both throats and the central cavity, with
         // asymmetric sky textures so a reversed end or direction is visible.
         assert_eq!(
             app.world().resource::<BridgeView>().mode,
@@ -564,6 +569,7 @@ mod tests {
         for (name, l, turn, outcomes) in [
             ("positive", 12.0, false, false),
             ("throat", 4.2, false, false),
+            ("negative-throat", -4.2, true, false),
             ("cavity", 0.0, false, false),
             ("cavity-outcomes", 0.0, false, true),
             ("negative", -12.0, true, false),
@@ -604,9 +610,10 @@ mod tests {
                 .count()
                 > 5000
         };
-        assert!(differs(&scenes[0], &scenes[4]), "the two exteriors differ");
+        assert!(differs(&scenes[0], &scenes[5]), "the two exteriors differ");
+        assert!(differs(&scenes[1], &scenes[2]), "the two throats differ");
         assert!(
-            differs(&scenes[2], &scenes[3]),
+            differs(&scenes[3], &scenes[4]),
             "the outcome view replaces the skies"
         );
         app.world_mut().resource_mut::<BridgeView>().matter_enabled = true;

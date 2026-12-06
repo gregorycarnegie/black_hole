@@ -66,6 +66,8 @@ pub struct Trace {
     pub turns: u32,
     pub affine: f32,
     pub intensity: f32,
+    /// Largest |p² + b²/Q - 1| over the integrated states, start and end included.
+    pub null_error: f32,
 }
 
 impl Geometry {
@@ -207,6 +209,7 @@ impl Geometry {
             turns: 0,
             affine: 0.0,
             intensity: 0.0,
+            null_error: 0.0,
         };
         if !l.is_finite()
             || !p.is_finite()
@@ -233,6 +236,10 @@ impl Geometry {
         for step in 0..max_steps {
             let (q, _) = self.metric(state[0]);
             let constraint = state[1] * state[1] + impact * impact / q;
+            let residual = (constraint - 1.0).abs();
+            if residual > out.null_error {
+                out.null_error = residual;
+            }
             if !(constraint.is_finite()
                 && (constraint - 1.0).abs() <= NULL_TOLERANCE
                 && state[2].is_finite())

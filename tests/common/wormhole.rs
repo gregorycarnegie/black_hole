@@ -234,6 +234,7 @@ fn multi_throat_cuda_matches_fixtures_and_host_traces() {
     }
     let mut mismatches = 0;
     let mut worst = 0.0_f32;
+    let mut worst_null = 0.0_f32;
     for preset in wormhole::presets() {
         let g = preset.profile.validate().unwrap();
         let edge = g.extrema.last().unwrap().l.max(4.0);
@@ -250,7 +251,7 @@ fn multi_throat_cuda_matches_fixtures_and_host_traces() {
         }
         for dust in [false, true] {
             let results = run_multi_throat(&g.gpu, &cases, dust);
-            for (case, [rhs, end, counts, _]) in cases.iter().zip(results) {
+            for (case, [rhs, end, counts, extra]) in cases.iter().zip(results) {
                 let host = g
                     .gpu
                     .trace(case[0], case[1], case[2], 100_000, dust.then_some(case[3]));
@@ -282,11 +283,15 @@ fn multi_throat_cuda_matches_fixtures_and_host_traces() {
                         host.state[2]
                     );
                     assert!((counts[2] - host.affine).abs() < 1e-4 * host.affine);
+                    assert!(extra[2] <= 1e-4 && (extra[2] - host.null_error).abs() < 1e-5);
+                    worst_null = worst_null.max(extra[2]);
                     assert!((counts[3] - host.intensity).abs() < 1e-3 * host.intensity.max(1e-3));
                 }
             }
         }
     }
-    println!("status mismatches {mismatches}, worst GPU-host |Δφ| {worst:.2e}");
+    println!(
+        "status mismatches {mismatches}, worst GPU-host |Δφ| {worst:.2e}, worst null residual {worst_null:.2e}"
+    );
     assert_eq!(mismatches, 0);
 }

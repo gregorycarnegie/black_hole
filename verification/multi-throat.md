@@ -57,6 +57,10 @@ Rays that escape are then integrated backwards with fixed-step RK4:
 - Integration stops once the ray is outgoing beyond the escape radius.
 - The null residual is checked at the start and after every step. A residual above 1e-4, or a nonfinite state, gives `UNRESOLVED_NUMERICAL`. An end that contradicts the analytic outcome is also `UNRESOLVED_NUMERICAL`.
 - A ray that exhausts `max_iter` steps is `UNRESOLVED_BUDGET`.
+- φ is kept unwrapped in binary32. Summing it in binary64 instead changes the angle by under 1e-5 rad even for |φ| ≈ 14 rad over 800 steps, so there is no wrapped angle or separate winding counter.
+- The step is fixed: no step is ever rejected, so the dust sum and the affine time only see accepted steps. Why no adaptive step: `RENDERING_PERFORMANCE.md`, "Step size".
+
+`Trace` also reports the turning points passed and the largest null residual. The test kernel `bh_test_multi_throat` returns, per case (l, p, b, t): [Q' right-hand side, Q], [final l, p, φ, status], [steps, turns, affine time, intensity], [Q'/2, n(l, t), largest null residual, 0]. The end sign is the sign of the final l.
 
 The sky direction is sign(l) p n(φ) + (b/√Q) u(φ) at the cutoff, and a negative end selects the second sky.
 
@@ -86,7 +90,11 @@ The camera stores a signed proper distance l, so it can stand anywhere, includin
 - `L` cycles the presets.
 - `Y`/`U` lower or raise k.
 
+On a controller, the left stick orbits, the right stick looks around, RT/LT move along l, the D-pad changes k (up/down) and the preset (right), RB jumps, LB turns around and B toggles the outcome view.
+
 The panel lists the actual validated throat count and each extremum's l and radius √Q.
+
+Below the buttons, the panel plots R(l) = √Q, with the camera as a blue line, throats as green ticks and anti-throats as yellow ones. An equatorial Euclidean embedding z'(l) = ±√(1 − R'²), with R' = Q'/(2√Q), exists only where |R'| ≤ 1. Where it does not, the curve is orange; the radicand is never clamped. The one- and two-throat presets embed everywhere, while the three-, four- and five-throat chains have orange stretches.
 
 The presets are: double throat (a = σ = k = 4), single rational throat (k = 0.5), degenerate quartic (k = 1), the Ellis limit (k = 0), an asymmetric double throat, and three-, four- and five-throat chains.
 
@@ -125,15 +133,18 @@ Host tests in `src/wormhole/tests.rs` compare the production solver with two ind
 
 - **Validation.** The specified extrema of the default double throat, the advertised throat counts of the presets, and rejection of near-degenerate cavities.
 - **Ellis limit.** C = 0 reproduces `src/ellis.rs`.
-- **Agreement with the references.** Across all presets, the worst |Δφ| against quadrature is 5.6e-6 rad. Cases within 1e-3 (relative) of a throat's b² are excluded. Closer in, at 1e-4, the error reaches 2.1e-3 rad, so the 1e-3 rad target is documented as not covering that band.
+- **Agreement with the references.** Across all presets, the worst |Δφ| against quadrature is 5.6e-6 rad, the worst relative Δλ 7.8e-7 and the worst null residual 1.9e-6. Cases within 1e-3 (relative) of a throat's b² are excluded. Closer in the error grows, because the unstable ring amplifies binary32 rounding of l and p: 2.1e-3 rad at |b/b_c − 1| = 1e-4, 2.0e-3 at 5e-5 and 4.8e-3 at 2e-5. The 1e-3 rad target does not cover that band. The binary64 RK4 at the same step is within 4e-5 rad there, so the error is not truncation. Across validated profiles with narrow or displaced bumps the worst error is 1.5e-4 rad.
+- **Winding.** Phase is compared both modulo 2π and unwrapped, and the f32 sum of φ is checked against a binary64 sum of the same steps.
 - **Sky direction.** The direction error of the finite cutoff is quantified and stays below 1e-3 rad.
 - **Turning and trapping.** Turning points, interior trapping, the stable equatorial ring, and transmission against reflection at asymmetric barriers.
-- **Dust.** Conservation of particle number and a retarded radial integral, plus the tail bound of the trapped-dust sum.
+- **Dust.** Conservation of particle number, a retarded radial integral, and nonradial crossing, reflected and trapped rays against the binary64 Dormand–Prince reference, which also integrates the emission (worst relative error 2.1e-4). Also the tail bound of the trapped-dust sum.
 
 Other checks:
 
-- `tests/common/wormhole.rs` checks the host RHS and dust against the Lean-checked fixtures. On the GPU, it checks those fixtures and host traces: there are no status mismatches, and the worst GPU–host Δφ is 4.5e-5 rad.
-- `multi_throat_image_selects_skies_by_the_asymptotic_end` renders solid-colour skies. It requires every pixel outside the critical band to match the allowed-set prediction, from outside, from the far side and from inside the cavity, in both the image and the outcome views.
+- `tests/common/wormhole.rs` checks the host RHS and dust against the Lean-checked fixtures. On the GPU, it checks those fixtures and host traces: there are no status mismatches, the worst GPU–host Δφ is 4.5e-5 rad, and the GPU's largest null residual (at most 2.3e-6) matches the host's.
+- `multi_throat_image_selects_skies_by_the_asymptotic_end` renders labelled skies, in which each colour channel is the sign of one component of the sky direction. Every pixel outside the critical band must match the allowed-set prediction for its end. Away from the octant edges, its colour must also match the direction from the host trace and sign(l) p n(φ) + (b/R) u(φ), so a reversed or mirrored direction fails; the test was checked by flipping that sign. Scenes: both exteriors, the cavity, on both throats and just outside them, in the image and outcome views.
+- The bridge smoke test saves the scenes at both exteriors, both throats and the cavity to `target/multi-throat-*.png`, with the HDR skies.
+- The `optix` feature builds, and its GPU tests pass. OptiX is used only in the black-hole view.
 - `multi_throat_changes_reset_accumulation_once_and_idle_frames_accumulate` covers temporal accumulation.
 - The offscreen bridge test cycles all four modes.
 

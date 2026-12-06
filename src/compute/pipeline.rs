@@ -558,24 +558,62 @@ fn multi_throat_image_selects_skies_by_the_asymptotic_end() {
         .validate()
         .unwrap();
     let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
-    let near = cuda.clone_htod(&[[4.0_f32, 0.0, 0.0, 1.0]]);
-    let far = cuda.clone_htod(&[[0.0_f32, 0.0, 4.0, 1.0]]);
+    // Labelled equirectangular skies: each channel is the sign of one component of the
+    // sky direction, so a reversed or mirrored direction changes the colour. Near end:
+    // + → 4, − → 0.25; far end: + → 4, − → 0. Octant edges fall on texel edges.
+    let (sky_w, sky_h) = (64_u32, 32_u32);
+    let level = |positive: bool, far: bool| match (positive, far) {
+        (true, _) => 4.0,
+        (false, false) => 0.25,
+        (false, true) => 0.0,
+    };
+    let sky = |far: bool| -> Vec<[f32; 4]> {
+        (0..sky_h)
+            .flat_map(|j| {
+                (0..sky_w).map(move |i| {
+                    let phi = ((i as f32 + 0.5) / sky_w as f32 - 0.5) * std::f32::consts::TAU;
+                    let theta = (j as f32 + 0.5) / sky_h as f32 * std::f32::consts::PI;
+                    let d = [
+                        theta.sin() * phi.cos(),
+                        theta.cos(),
+                        theta.sin() * phi.sin(),
+                    ];
+                    [
+                        level(d[0] > 0.0, far),
+                        level(d[1] > 0.0, far),
+                        level(d[2] > 0.0, far),
+                        1.0,
+                    ]
+                })
+            })
+            .collect()
+    };
+    let near = cuda.clone_htod(&sky(false));
+    let far = cuda.clone_htod(&sky(true));
+    let aces = |x: f64| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    // Bilinear blending reaches half a texel (0.049 rad) past an octant edge.
+    let margin = 0.08_f64.sin();
     let (width, height) = (128_u32, 96_u32);
     let normal = crate::camera::OrbitalCamera::default()
         .position()
         .normalize();
-    let red = |c: &[f32]| c[0] > 0.9 && c[2] == 0.0;
-    let blue = |c: &[f32]| c[2] > 0.9 && c[0] == 0.0;
     let dark = |c: &[f32]| c[..3].iter().all(|&x| x < 1e-3);
     let near_rgb = |rgb: [f32; 3]| move |c: &[f32]| (0..3).all(|i| (c[i] - rgb[i]).abs() < 1e-3);
-    // From the cavity, look along the equator: its edge holds the trapped rays.
+    // From the cavity or a throat, look along the equator: in the cavity its edge holds
+    // the trapped rays, and on a throat both ends are in view.
     let along = normal.cross(Vec3::Y).normalize();
+    let mut labelled = 0;
+    let mut octants = std::collections::HashSet::new();
     // (camera l, forward, outcome view)
     for (l, forward, outcomes) in [
         (12.0_f32, -normal, 0),
         (-12.0, normal, 0),
         (0.0, along, 0),
         (0.0, along, 2),
+        (4.0, along, 0),
+        (-4.0, along, 0),
+        (4.5, along, 0),
+        (-4.5, along, 0),
     ] {
         let right = forward.cross(Vec3::Y).normalize();
         let up = right.cross(forward);
@@ -599,8 +637,9 @@ fn multi_throat_image_selects_skies_by_the_asymptotic_end() {
         launch.arg(&far);
         launch.arg(&width);
         launch.arg(&height);
-        for _ in 0..4 {
-            launch.arg(&1_u32);
+        for _ in 0..2 {
+            launch.arg(&sky_w);
+            launch.arg(&sky_h);
         }
         launch.arg(&l);
         launch.arg(&0.0_f32);
@@ -627,34 +666,55 @@ fn multi_throat_image_selects_skies_by_the_asymptotic_end() {
                     continue;
                 }
                 let crosses = b2 < 64.0;
-                let ok = match (l, outcomes) {
-                    // Exterior: below the throat impact the ray reaches the other end.
-                    (12.0, _) => {
-                        if crosses {
-                            blue(color)
+                // Below the throat impact the ray leaves along its radial direction;
+                // above it an exterior ray reflects back to its own end, and a cavity
+                // ray is trapped.
+                let end = if crosses {
+                    Some(p > 0.0)
+                } else if l.abs() > 4.0 {
+                    Some(l > 0.0)
+                } else {
+                    None
+                };
+                let ok = match (end, outcomes) {
+                    (Some(positive), 0) => {
+                        // Sky direction from the host trace and sign(l) p n(φ) + (b/R) u(φ).
+                        let transverse = sight - p * normal;
+                        let tangent = if transverse.length() > 1e-8 {
+                            transverse.normalize()
                         } else {
-                            red(color)
+                            right
+                        };
+                        let (q, _) = g.gpu.metric(l);
+                        let impact = q.sqrt() * transverse.length();
+                        let ray = g.gpu.trace(l, p, impact, camera.max_iter, None);
+                        let [l_end, p_end, phi] = ray.state.map(f64::from);
+                        let (sin, cos) = phi.sin_cos();
+                        let (n, t) = (normal.as_dvec3(), tangent.as_dvec3());
+                        let side = l_end.signum();
+                        let d = (side * p_end * (cos * n + sin * t)
+                            + f64::from(impact) / g.profile.q(l_end).sqrt() * (cos * t - sin * n))
+                            .normalize();
+                        let rho = d.x.hypot(d.z);
+                        assert_eq!(l_end > 0.0, positive, "host trace end at ({x},{y})");
+                        if d.y.abs() < margin
+                            || rho < 0.05
+                            || d.x.abs() < margin * rho
+                            || d.z.abs() < margin * rho
+                        {
+                            continue;
                         }
+                        labelled += 1;
+                        octants.insert((positive, d.x > 0.0, d.y > 0.0, d.z > 0.0));
+                        [d.x, d.y, d.z].iter().zip(color).all(|(&c, &got)| {
+                            (aces(f64::from(level(c > 0.0, !positive))) - f64::from(got)).abs()
+                                < 0.02
+                        })
                     }
-                    (-12.0, _) => {
-                        if crosses {
-                            red(color)
-                        } else {
-                            blue(color)
-                        }
-                    }
-                    // Cavity: escapes along its radial direction, else trapped and dark.
-                    (_, 0) if crosses => {
-                        if p > 0.0 {
-                            red(color)
-                        } else {
-                            blue(color)
-                        }
-                    }
-                    (_, 0) => dark(color),
-                    _ if crosses && p < 0.0 => near_rgb([1.0, 0.55, 0.1])(color),
-                    _ if crosses => near_rgb([0.2, 0.45, 1.0])(color),
-                    _ => near_rgb([0.1, 0.85, 0.3])(color),
+                    (None, 0) => dark(color),
+                    (Some(false), _) => near_rgb([1.0, 0.55, 0.1])(color),
+                    (Some(true), _) => near_rgb([0.2, 0.45, 1.0])(color),
+                    (None, _) => near_rgb([0.1, 0.85, 0.3])(color),
                 };
                 assert!(
                     ok,
@@ -663,22 +723,37 @@ fn multi_throat_image_selects_skies_by_the_asymptotic_end() {
                 counts[usize::from(crosses) + usize::from(crosses && p > 0.0)] += 1;
             }
         }
-        // Every scene shows both classes; the cavity view shows trapped rays.
-        assert!(
-            counts[0] > 100 && counts[1] + counts[2] > 100,
-            "l={l}: {counts:?}"
-        );
+        // Off the throats every scene shows both classes, and the cavity view shows
+        // trapped rays; on a throat almost every ray crosses, to both ends.
+        let both = if l.abs() == 4.0 {
+            counts[1] > 100 && counts[2] > 100
+        } else {
+            counts[0] > 100 && counts[1] + counts[2] > 100
+        };
+        assert!(both, "l={l}: {counts:?}");
     }
+    // Both ends and most octants were checked, not skipped at the margins.
+    assert!(
+        labelled > 20_000 && octants.len() >= 12,
+        "{labelled} labelled pixels, octants {octants:?}"
+    );
 }
 
 /// Multi-throat spec, performance: `bh_multi_throat` against `bh_wormhole` at 960×540,
 /// camera at |l| = 12 looking at the throat, vacuum, launches interleaved, CUDA events,
-/// median of 20 after three warm-ups. Each preset is also timed from l = 0.
+/// median of 20 after three warm-ups. Each preset is also timed from l = 0. With
+/// `PINNED_PTX` set to an earlier PTX file, its `bh_multi_throat` is timed in the same
+/// process in current, pinned, pinned, current order, for an A/B.
 #[cfg(test)]
 #[test]
 #[ignore = "requires a CUDA GPU; run with --release -- --ignored --nocapture"]
 fn multi_throat_benchmark() {
     let cuda = shared_cuda();
+    let pinned = std::env::var("PINNED_PTX").ok().map(|path| {
+        let ptx = cudarc::nvrtc::Ptx::from_src(std::fs::read_to_string(path).unwrap());
+        let module = cuda.context.load_module(ptx).unwrap();
+        module.load_function("bh_multi_throat").unwrap()
+    });
     for (name, f) in [
         ("bh_wormhole", &cuda.wormhole),
         ("bh_multi_throat", &cuda.multi_throat),
@@ -758,39 +833,151 @@ fn multi_throat_benchmark() {
         let g = preset.profile.validate().unwrap();
         let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
         let mut row = Vec::new();
-        for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+        let mut ab = Vec::new();
+        // Close-up: just outside the outermost throat, looking in.
+        let close = g.throats().last().unwrap().l as f32 + 0.2;
+        for (l, forward) in [(12.0_f32, -normal), (0.0, along), (close, -normal)] {
             let cam = cuda.clone_htod(bytemuck::bytes_of(&camera(forward)));
-            row.push(time(&mut |output| {
-                let mut launch = cuda.stream.launch_builder(&cuda.multi_throat);
-                launch.arg(output);
-                launch.arg(&cam);
-                launch.arg(&geometry);
-                launch.arg(&near);
-                launch.arg(&far);
-                launch.arg(&width);
-                launch.arg(&height);
-                for _ in 0..4 {
-                    launch.arg(&1_u32);
-                }
-                launch.arg(&l);
-                launch.arg(&0.0_f32);
-                launch.arg(&0_u32);
-                unsafe { launch.launch(config).unwrap() };
-            }));
+            let mut run = |kernel: &cudarc::driver::CudaFunction| {
+                time(&mut |output| {
+                    let mut launch = cuda.stream.launch_builder(kernel);
+                    launch.arg(output);
+                    launch.arg(&cam);
+                    launch.arg(&geometry);
+                    launch.arg(&near);
+                    launch.arg(&far);
+                    launch.arg(&width);
+                    launch.arg(&height);
+                    for _ in 0..4 {
+                        launch.arg(&1_u32);
+                    }
+                    launch.arg(&l);
+                    launch.arg(&0.0_f32);
+                    launch.arg(&0_u32);
+                    unsafe { launch.launch(config).unwrap() };
+                })
+            };
+            row.push(run(&cuda.multi_throat));
+            if let Some(pinned) = &pinned {
+                let old = run(pinned) + run(pinned);
+                let new = row[row.len() - 1] + run(&cuda.multi_throat);
+                ab.push(100.0 * (new / old - 1.0));
+            }
         }
         println!(
-            "{}: l = 12 median {:.3} ms ({:.2}× Ellis), l = 0 median {:.3} ms",
+            "{}: l = 12 median {:.3} ms ({:.2}× Ellis), l = 0 median {:.3} ms, l = {close:.1} median {:.3} ms",
             preset.name,
             row[0],
             row[0] / ellis,
-            row[1]
+            row[1],
+            row[2]
         );
+        if let [exterior, centre, close] = ab[..] {
+            println!(
+                "  against PINNED_PTX: l = 12 {exterior:+.1}%, l = 0 {centre:+.1}%, close-up {close:+.1}%"
+            );
+        }
     }
     // Timed again last, so a GPU clock ramp cannot favour either kernel.
     println!(
         "Ellis (bh_wormhole), l = 12, again: median {:.3} ms",
         time(&mut ellis_launch)
     );
+}
+
+/// Multi-throat spec, performance: per-ray step counts and outcome fractions behind the
+/// benchmark, from the same shared trace code run on the host for every fourth pixel
+/// of the benchmark's 960×540 rays. The legacy Ellis solver is the reference row.
+#[cfg(test)]
+#[test]
+#[ignore = "host only but slow in debug builds; run with --release -- --ignored --nocapture"]
+fn multi_throat_ray_statistics() {
+    use black_hole::wormhole::shared::{
+        ESCAPED_NEGATIVE, ESCAPED_POSITIVE, TRAPPED, UNRESOLVED_BUDGET, UNRESOLVED_CRITICAL,
+        UNRESOLVED_NUMERICAL,
+    };
+    let (width, height, stride) = (960_u32, 540_u32, 4);
+    let orbit = crate::camera::OrbitalCamera {
+        radius: 12.0,
+        ..default()
+    };
+    let normal = orbit.position().normalize();
+    let along = normal.cross(Vec3::Y).normalize();
+    let (aspect, tan) = (width as f32 / height as f32, orbit.tan_half_fov());
+    // (p, b) of every fourth pixel in each direction, built as in the kernel.
+    let rays = |forward: Vec3, q: f32| {
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let mut out = Vec::new();
+        for y in (0..height).step_by(stride) {
+            for x in (0..width).step_by(stride) {
+                let u = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * aspect * tan;
+                let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
+                let sight = (u * right - v * up + forward).normalize();
+                let p = sight.dot(normal);
+                out.push((p, q.sqrt() * (sight - p * normal).length()));
+            }
+        }
+        out
+    };
+    let report = |name: &str, mut steps: Vec<u32>, statuses: &[u32], null: f32| {
+        let n = steps.len() as f64;
+        let mean = steps.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
+        steps.sort_unstable();
+        let p95 = steps[(steps.len() * 95).div_ceil(100) - 1];
+        let share =
+            |status: u32| 100.0 * statuses.iter().filter(|&&s| s == status).count() as f64 / n;
+        println!(
+            "{name}: steps mean {mean:.0} p95 {p95} | +end {:.1}% -end {:.1}% trapped {:.1}% critical {:.2}% budget {:.2}% numerical {:.2}% | max null residual {null:.1e}",
+            share(ESCAPED_POSITIVE),
+            share(ESCAPED_NEGATIVE),
+            share(TRAPPED),
+            share(UNRESOLVED_CRITICAL),
+            share(UNRESOLVED_BUDGET),
+            share(UNRESOLVED_NUMERICAL),
+        );
+    };
+    // Legacy Ellis, l = 12, looking at the throat; None is unresolved.
+    let (mut steps, mut statuses) = (Vec::new(), Vec::new());
+    for (p, b) in rays(-normal, 160.0) {
+        let ray = black_hole::ellis::trace(12.0, p, b, 4.0, 10_000, None);
+        steps.push(ray.map_or(0, |(_, steps, _)| steps));
+        statuses.push(ray.map_or(UNRESOLVED_CRITICAL, |(state, _, _)| {
+            if state[0] > 0.0 {
+                ESCAPED_POSITIVE
+            } else {
+                ESCAPED_NEGATIVE
+            }
+        }));
+    }
+    report("Ellis (bh_wormhole), l = 12", steps, &statuses, f32::NAN);
+    for (index, preset) in black_hole::wormhole::presets().into_iter().enumerate() {
+        let g = preset.profile.validate().unwrap();
+        // Dust on only for the default double throat: trapped rays then run the budget.
+        let times: &[Option<f32>] = if index == 0 {
+            &[None, Some(16.0)]
+        } else {
+            &[None]
+        };
+        for &time in times {
+            for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+                let (mut steps, mut statuses, mut null) = (Vec::new(), Vec::new(), 0.0_f32);
+                for (p, b) in rays(forward, g.gpu.metric(l).0) {
+                    let ray = g.gpu.trace(l, p, b, 10_000, time);
+                    steps.push(ray.steps);
+                    statuses.push(ray.status);
+                    null = null.max(ray.null_error);
+                }
+                let dust = if time.is_some() { ", dust" } else { "" };
+                report(
+                    &format!("{}, l = {l}{dust}", preset.name),
+                    steps,
+                    &statuses,
+                    null,
+                );
+            }
+        }
+    }
 }
 
 pub fn dispatch_geodesic(

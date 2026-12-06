@@ -369,11 +369,18 @@ fn critical_throat_impacts_stay_unresolved(#[case] b: f64) {
     );
 }
 
-/// Inside the near-critical accuracy band the classification is exact but the winding
-/// amplifies the RK4 error; these are the measured bounds, not the 1e-3 target.
+/// Inside the near-critical accuracy band the classification is exact but the unstable
+/// ring amplifies binary32 rounding of l and p (the RK4 truncation there is only 4e-5
+/// rad, and a smaller step makes the error worse); these are the measured bounds, not
+/// the 1e-3 target. Compensated summation of l and p cut the 1e-4 case to 5e-4 rad but
+/// cost 6–10% of every frame, so it is not used.
 #[rstest]
 #[case::below(8.0 * (1.0 - 1e-4), ESCAPED_NEGATIVE, 3e-3)]
 #[case::above(8.0 * (1.0 + 1e-4), ESCAPED_POSITIVE, 3e-3)]
+#[case::closer_below(8.0 * (1.0 - 5e-5), ESCAPED_NEGATIVE, 3e-3)]
+#[case::closer_above(8.0 * (1.0 + 5e-5), ESCAPED_POSITIVE, 3e-3)]
+#[case::band_edge_below(8.0 * (1.0 - 2e-5), ESCAPED_NEGATIVE, 1e-2)]
+#[case::band_edge_above(8.0 * (1.0 + 2e-5), ESCAPED_POSITIVE, 1e-2)]
 #[case::equator_impact(80.0_f64.sqrt(), ESCAPED_POSITIVE, ACCURACY)]
 fn impacts_just_outside_the_band_are_classified(
     #[case] b: f64,
@@ -408,7 +415,7 @@ fn interior_rays_between_the_throat_impacts_are_trapped() {
         }
         let ray = g.gpu.trace(0.0, p as f32, 8.4, 20_000, Some(0.0));
         assert_eq!((ray.status, ray.steps), (TRAPPED, 20_000));
-        let ode = integrate(&g.profile, 0.0, p, 8.4, 1e9, 500.0, 1e-11);
+        let ode = integrate(&g.profile, 0.0, p, 8.4, 1e9, 500.0, 1e-11, None);
         assert_eq!(ode.end, 0);
         // Accepted steps sample the oscillation: inside the turning points, close to them.
         assert!(ode.l_min >= left - 1e-9 && ode.l_min < left + 1e-2);
@@ -449,7 +456,7 @@ fn reference_quadrature_and_ode_agree_and_converge() {
         let p = null_p(&g, 12.0, b, -1.0);
         let reference = quadrature(&g, 12.0, -1.0, b, 400.0).unwrap();
         for tolerance in [1e-10, 1e-12] {
-            let ode = integrate(&g.profile, 12.0, p, b, 400.0, 1e7, tolerance);
+            let ode = integrate(&g.profile, 12.0, p, b, 400.0, 1e7, tolerance, None);
             let expected = if matches!(reference.end, End::Positive) {
                 1
             } else {
@@ -517,7 +524,7 @@ fn asymmetric_throats_transmit_or_reflect_by_the_narrower_barrier() {
 
 #[test]
 fn production_matches_the_oracle_across_presets() {
-    let mut worst = (0.0_f64, 0.0_f64);
+    let mut worst = (0.0_f64, 0.0_f64, 0.0_f32);
     for preset in presets() {
         let g = preset.profile.validate().unwrap();
         let edge = g.extrema.last().unwrap().l.max(4.0);
@@ -530,13 +537,14 @@ fn production_matches_the_oracle_across_presets() {
             }
             for (l, direction) in [(start, -1.0), (-start, 1.0), (start, 1.0)] {
                 let (angle, affine) = check_against_quadrature(&g, l, b, direction);
-                worst = (worst.0.max(angle), worst.1.max(affine));
+                let null = trace(&g, l, b, direction).null_error;
+                worst = (worst.0.max(angle), worst.1.max(affine), worst.2.max(null));
             }
         }
     }
     println!(
-        "worst |Δφ| = {:.2e} rad, worst relative Δλ = {:.2e}",
-        worst.0, worst.1
+        "worst |Δφ| = {:.2e} rad, worst relative Δλ = {:.2e}, worst null residual {:.2e}",
+        worst.0, worst.1, worst.2
     );
 }
 
@@ -589,6 +597,56 @@ fn dust_conserves_particle_number_and_matches_a_retarded_radial_integral() {
             ray.intensity
         );
     }
+}
+
+/// Nonradial retarded emission against the independent binary64 Dormand–Prince
+/// integral, over crossing, reflected and (finite-history) trapped rays.
+#[test]
+fn nonradial_dust_matches_the_binary64_reference() {
+    let asymmetric = presets()[4].profile.validate().unwrap();
+    let mut worst = 0.0_f64;
+    for (g, l, direction, b) in [
+        (double(), 12.0, -1.0, 4.0),
+        (double(), 12.0, -1.0, 7.2),
+        (double(), 12.0, -1.0, 8.4),
+        (double(), 12.0, -1.0, 11.0),
+        (double(), -12.0, 1.0, 6.0),
+        (double(), 0.0, 1.0, 8.4),
+        (asymmetric.clone(), 20.0, -1.0, 5.0),
+    ] {
+        let p = null_p(&g, l, b, direction);
+        for time in [0.0_f32, 16.0, 32.0] {
+            let ray = g
+                .gpu
+                .trace(l as f32, p as f32, b as f32, 10_000, Some(time));
+            assert!(ray.status != UNRESOLVED_NUMERICAL && ray.status != UNRESOLVED_BUDGET);
+            // Trapped: the same finite history; escaped: up to the same final |l|.
+            let (cutoff, budget) = if ray.status == TRAPPED {
+                (1e9, f64::from(ray.affine))
+            } else {
+                (f64::from(ray.state[0].abs()), 1e9)
+            };
+            let reference = integrate(
+                &g.profile,
+                l,
+                p,
+                b,
+                cutoff,
+                budget,
+                1e-11,
+                Some(time.into()),
+            );
+            let error = (f64::from(ray.intensity) - reference.intensity).abs();
+            worst = worst.max(error / reference.intensity.max(1e-9));
+            assert!(
+                error < 1e-3 * reference.intensity + 1e-5,
+                "l={l} b={b} t={time}: {} vs {}",
+                ray.intensity,
+                reference.intensity
+            );
+        }
+    }
+    println!("worst relative dust error {worst:.2e}");
 }
 
 #[test]
@@ -692,4 +750,42 @@ proptest! {
         prop_assert!(ray.status == ESCAPED_POSITIVE || ray.status == ESCAPED_NEGATIVE, "status {}", ray.status);
         check_against_quadrature(&g, l, b, direction);
     }
+}
+
+/// φ is accumulated unwrapped in binary32. Replaying the same steps with a binary64 sum
+/// moves the error by under 1e-5 rad even at the band's edge (|φ| ≈ 14 rad, 800 steps),
+/// so winding growth is not the angle error and no wrapped angle or separate winding
+/// counter is needed. Phase is compared modulo 2π and unwrapped.
+#[rstest]
+#[case::band_edge_below(8.0 * (1.0 - 1e-4))]
+#[case::band_edge_above(8.0 * (1.0 + 1e-4))]
+#[case::below(8.0 * (1.0 - 1e-3))]
+#[case::above(8.0 * (1.0 + 1e-3))]
+#[case::regular(7.2)]
+fn binary32_winding_is_not_the_angle_error(#[case] b: f64) {
+    use std::f64::consts::{PI, TAU};
+    let g = double();
+    let ray = trace(&g, 12.0, b, -1.0);
+    let reference = quadrature(&g, 12.0, -1.0, b, ray.state[0].abs() as f64).unwrap();
+    // The production steps, but with φ summed in binary64.
+    let mut state = [12.0_f32, null_p(&g, 12.0, b, -1.0) as f32, 0.0];
+    let mut phi = 0.0_f64;
+    for _ in 0..ray.steps {
+        let h = STEP_FRACTION * (state[0].abs() + g.gpu.scale);
+        let next = g.gpu.rk4([state[0], state[1], 0.0], b as f32, h);
+        phi += f64::from(next[2]);
+        state = [next[0], next[1], 0.0];
+    }
+    let unwrapped = f64::from(ray.state[2]) - reference.angle;
+    let wrapped = (unwrapped + PI).rem_euclid(TAU) - PI;
+    assert!((unwrapped - (phi - reference.angle)).abs() < 1e-5, "b={b}");
+    assert!(
+        (wrapped - unwrapped).abs() < 1e-12,
+        "b={b}: same winding as the reference"
+    );
+    assert_eq!(
+        (f64::from(ray.state[2]) / TAU).floor(),
+        (reference.angle / TAU).floor(),
+        "b={b}"
+    );
 }

@@ -3784,7 +3784,8 @@ pub unsafe fn bh_multi_throat(
 }
 
 /// Per case (l, p, b, t): [Q' rhs, Q], [final l, p, φ, status], [steps, turns, affine,
-/// intensity], [Q'/2, n(l, t), 0, 0]. Traces carry dust at time t when `dust` != 0.
+/// intensity], [Q'/2, n(l, t), largest null residual, 0]. The end sign is that of the
+/// final l. Traces carry dust at time t when `dust` != 0.
 #[cuda_device::kernel]
 pub unsafe fn bh_test_multi_throat(
     geometry: *const wormhole::Geometry, cases: *const Vec4, results: *mut Vec4, count: u32, dust: u32,
@@ -3801,7 +3802,7 @@ pub unsafe fn bh_test_multi_throat(
         *results.add(out) = vec4(rhs[0], rhs[1], rhs[2], q);
         *results.add(out + 1) = vec4(ray.state[0], ray.state[1], ray.state[2], ray.status as f32);
         *results.add(out + 2) = vec4(ray.steps as f32, ray.turns as f32, ray.affine, ray.intensity);
-        *results.add(out + 3) = vec4(half_dq, g.dust_density(c.x, c.w, q), 0.0, 0.0);
+        *results.add(out + 3) = vec4(half_dq, g.dust_density(c.x, c.w, q), ray.null_error, 0.0);
     }
 }
 

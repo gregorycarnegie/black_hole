@@ -13,6 +13,9 @@
 - A multi-throat wormhole view, after the Ellis view in the `W` cycle. Q(l) = l² + a² + Σ C_j σ_j²/(σ_j² + (l − d_j)²) gives two to five throats with optical cavities between them, still between two skies. The default is the double throat a = σ = 4, k = C/σ² = 4. Presets also cover a single rational throat, the degenerate quartic case, the Ellis limit, an asymmetric pair, and chains of three, four and five throats.
 - Every geometry is validated on the host in binary64. Extrema are bracketed inside an analytic bound on Q', and minima and maxima must alternate. Cavities shallower than a 1e-3 relative gap are refused rather than guessed.
 - The camera has a signed l and can move through the throats (`Up`/`Down`, `J`, `T`, right-drag). `V` shows ray outcomes.
+- A controller drives the multi-throat camera: the sticks orbit and look around, RT/LT move along l, the D-pad changes k and the preset, RB/LB jump and turn around, and B shows ray outcomes.
+- `--profile-renderer --profile-view multi-throat` (or `ellis`) times end-to-end frames in a wormhole view: still, moving, with dust and with the diagnostic view.
+- The multi-throat image test uses skies labelled by direction, so a reversed or mirrored sky direction fails, and covers both throats. The nonradial dust emission is checked against a binary64 reference, and `Trace` reports its largest null residual.
 - The new CUDA kernel `bh_multi_throat` shares its solver (`src/wormhole/shared.rs`) with the host. It classifies each ray exactly from the allowed set Q ≥ b² (escaped to either end, trapped, or critical band) before integrating it. Trapped rays are dark in vacuum.
 - Two independent binary64 references check the solver: quadrature with analytic turning points, and Dormand–Prince. The worst angle error is 5.6e-6 rad away from the critical band, and the worst GPU–host error is 4.5e-5 rad with no status mismatches.
 - `verification/BlackHole/MultiThroat.lean` proves for the one-bump family:
