@@ -51,7 +51,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Lint Rust
         run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - name: Test Rust and validate WESL
+      - name: Test Rust
         run: cargo +stable test --locked --all-targets
 
   python:
