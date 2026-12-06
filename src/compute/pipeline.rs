@@ -1288,14 +1288,17 @@ fn advanced_wormhole_kernel_benchmark() {
         let config = block_launch_config(width, height, (16, 16));
         let aspect = width as f32 / height as f32;
         let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+        // BH_KERNEL_ROUNDS=1 launches each scene once, in order, for Nsight Compute.
+        let rounds: usize = std::env::var("BH_KERNEL_ROUNDS").map_or(110, |r| r.parse().unwrap());
+        let warmup = if rounds > 10 { 10 } else { 0 };
         let mut time = |launch: &mut dyn FnMut(&mut CudaSlice<f32>)| {
             let mut t = Vec::new();
-            for round in 0..110 {
+            for round in 0..rounds {
                 let start = cuda.stream.record_event(timing).unwrap();
                 launch(&mut output);
                 let end = cuda.stream.record_event(timing).unwrap();
                 end.synchronize().unwrap();
-                if round >= 10 {
+                if round >= warmup {
                     t.push(start.elapsed_ms(&end).unwrap());
                 }
             }

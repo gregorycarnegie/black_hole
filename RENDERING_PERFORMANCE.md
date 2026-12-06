@@ -721,9 +721,30 @@ No ray in any of these scenes ran out of budget, failed a numerical check, hit t
 
 - At l = 12 the rotating view takes the same steps as `bh_multi_throat` on the same camera (287 against 285 on the Ellis limit, 363 against 363 on the double throat), and at l = 0 fewer (236 against 283, 109 against 129), so its 1.6–1.9× cost at j = 0.15 is per-step work: the binary32 (χ, ψ) state and ω. At j = 0.45 on the Ellis limit, 38.5% of rays turn back at the dragged barrier instead of crossing, which raises it to 2.6–2.8×.
 - A smooth-collar step costs about 3× a multi-throat step (1.80 ms for a mean of 140 steps from inside, against 1.14 ms for 283 on the Ellis limit at l = 0), because it carries the full collar vector rather than (l, p).
-- The rotating collar is 1.6× the smooth collar from inside (170 against 140 mean steps, 2.86 against 1.80 ms) but 3.5× from outside (2.39 against 0.68 ms) with 40 against 30 mean steps. The extra cost from outside therefore comes from entering the collar, not from steps. That is consistent with the barrier classifier's interval search, which runs once per ray that enters, and with warp divergence between the 22% of rays that enter and the rest; neither was measured directly.
+- The rotating collar is 1.6× the smooth collar from inside (170 against 140 mean steps, 2.86 against 1.80 ms) but 3.5× from outside (2.39 against 0.68 ms) with 40 against 30 mean steps. The extra cost from outside therefore comes from entering the collar, not from steps. That is consistent with the barrier classifier's interval search, which runs once per ray that enters, and with warp divergence between the 22% of rays that enter and the rest. Nsight Compute (below) confirms the divergence: 26.7 active threads per warp instruction from outside against 30.8 from inside. The interval search was not timed separately.
 
-**Occupancy** (theoretical, `cuOccupancyMaxActiveBlocksPerMultiprocessor` for the renderer's 16×16 blocks on the RTX 4090's 1536 threads per SM): `bh_multi_throat` 4 blocks (67%), `bh_rotating_wormhole` 3 blocks (50%), `bh_wormhole_network` 2 blocks (33%), each limited by registers. Achieved occupancy needs Nsight Compute, which was not run.
+**Occupancy** (theoretical, `cuOccupancyMaxActiveBlocksPerMultiprocessor` for the renderer's 16×16 blocks on the RTX 4090's 1536 threads per SM): `bh_multi_throat` 4 blocks (67%), `bh_rotating_wormhole` 3 blocks (50%), `bh_wormhole_network` 2 blocks (33%), each limited by registers. Achieved occupancy is in the Nsight Compute table below.
+
+**Nsight Compute.** `BH_KERNEL_ROUNDS=1` makes `advanced_wormhole_kernel_benchmark` launch each scene once, in order; `ncu --set full -k regex:"bh_(multi_throat|rotating_wormhole|wormhole_network)$" --launch-count 27` (elevated) profiled the 27 launches at 960×540. ncu serialises and replays each kernel and flushes caches between passes, so its durations run a little above the CUDA-event times. Active threads per warp instruction (`smsp__thread_inst_executed_per_inst_executed.ratio`) is 32 without divergence. Branch uniformity (`smsp__sass_average_branch_targets_threads_uniform.pct`) is the share of branch instructions whose threads all take the same target.
+
+| Scene (960×540) | Kernel | Time (ms) | Achieved / theoretical occupancy | SM throughput | DRAM throughput | Threads per warp instruction | Branch uniformity |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Ellis limit, l = 12 | multi-throat | 1.75 | 61 / 67% | 72% | 3.7% | 31.4 | 99.9% |
+| Ellis limit, l = 12, j = 0.45 | rotating | 3.25 | 46 / 50% | 51% | 0.8% | 31.1 | 99.9% |
+| Ellis limit, l = 0 (critical ring), j = 0.45 | rotating | 1.45 | 47 / 50% | 70% | 1.6% | 31.5 | 99.9% |
+| Double throat, l = 12, j = 0.15 | rotating | 3.29 | 46 / 50% | 63% | 1.6% | 30.8 | 99.9% |
+| Double throat, l = 0 (cavity) | multi-throat | 0.71 | 53 / 67% | 62% | 0.7% | 29.7 | 99.9% |
+| Double throat, l = 0 (cavity), j = 0.45 | rotating | 0.99 | 40 / 50% | 49% | 1.6% | 29.3 | 99.9% |
+| Flat networks (six scenes) | network | 0.023–0.030 | 31 / 33% | 44–46% | 0.5–2.1% | 31.6–32.0 | 99.8–99.9% |
+| Smooth collar | network | 0.75 | 26 / 33% | 29% | 1.6% | 26.6 | 97.7% |
+| Smooth collar, inside at s = 0 | network | 1.90 | 31 / 33% | 47% | 1.6% | 29.0 | 98.1% |
+| Three ends by collars | network | 0.71 | 18 / 33% | 12% | 0.2% | 23.8 | 98.0% |
+| Rotating collar | network | 3.07 | 24 / 33% | 17% | 1.3% | 26.7 | 98.9% |
+| Rotating collar, inside at s = 0 | network | 3.01 | 31 / 33% | 52% | 1.1% | 30.8 | 99.5% |
+| Three ends by counter-rotating collars | network | 2.67 | 15 / 33% | 6% | 1.6% | 22.6 | 99.0% |
+| Three ends by counter-rotating collars, inside at s = 0 | network | 3.76 | 31 / 33% | 49% | 1.2% | 30.6 | 99.5% |
+
+No launch makes a local-memory spill request (`derived__local_spilling_requests` = 0), and DRAM throughput stays under 4% of peak, so every kernel is compute-bound: memory bandwidth is not a limit. Where every ray integrates (rotating view, cameras inside a collar), achieved occupancy is 80–98% of the register-limited theoretical value and warps lose at most 8% of their lanes to divergence, even at the critical ring and in the cavity. The weak case is a collar seen from outside: only the rays that enter the collar integrate, so warps run 71–84% full, and a few long rays hold their blocks while the rest of the SM idles. Occupancy falls to 15–26% and SM throughput to 6–29%. That tail is the case for compacting long rays (item 414) if collar views from outside ever miss their frame targets. They meet them now.
 
 **Frame breakdown (Nsight Systems).** `nsys profile --trace=cuda --sample=none --cpuctxsw=none target/release/black_hole.exe --profile-renderer --profile-view V` (800×600 window, so 400×300 rays), then the CUDA kernel and memcpy records of each phase's 120 timed frames from the exported SQLite. The frame period is the GPU-timeline interval between successive render-kernel starts; tracing adds about 0.3 ms to it. Medians, still / moving / dust / diagnostic:
 
@@ -743,7 +764,7 @@ In every view and phase the accumulation kernel `bh_accumulate` takes 2.0–2.4 
 
 **Per-frame work.** The network descriptor is uploaded only when the scene changes; flat legs are exact straight lines with linear tests over at most 16 mouths, and only collars are integrated. j = 0 in the rotating view dispatches the unchanged `bh_multi_throat`, and a collar with j = 0 takes the static collar's exact step.
 
-**Not measured:** achieved occupancy, memory bandwidth and warp divergence (Nsight Compute needs elevation on this machine and was not run), and the host side of the ~2 ms frame floor.
+**Not measured:** the host side of the ~2 ms frame floor.
 
 ## Experiment order
 
