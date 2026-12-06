@@ -16,8 +16,14 @@ impl Plugin for BridgePlugin {
         app.init_resource::<BridgeView>()
             .add_plugins(ExtractResourcePlugin::<BridgeView>::default())
             .add_systems(Startup, setup_controls)
-            .add_systems(Update, update_controls.in_set(BridgeInput))
-            .add_systems(Update, draw_bridge.after(BridgeInput));
+            .add_systems(
+                Update,
+                (update_controls, crate::throats::update_throat_controls).in_set(BridgeInput),
+            )
+            .add_systems(
+                Update,
+                (draw_bridge, crate::throats::draw_throat_controls).after(BridgeInput),
+            );
     }
 }
 
@@ -34,6 +40,7 @@ pub struct BridgeView {
     pub matter_enabled: bool,
     pub matter_time: f64,
     matter_playing: bool,
+    pub throats: crate::throats::ThroatView,
 }
 
 impl Default for BridgeView {
@@ -46,6 +53,7 @@ impl Default for BridgeView {
             matter_enabled: true,
             matter_time: 0.0,
             matter_playing: true,
+            throats: default(),
         }
     }
 }
@@ -55,7 +63,15 @@ pub enum SimulationView {
     #[default]
     BlackHoles,
     Ellis,
+    MultiThroat,
     EinsteinRosen,
+}
+
+impl SimulationView {
+    /// The ray-traced wormholes, which share the dust clock and controls.
+    pub fn wormhole(self) -> bool {
+        matches!(self, Self::Ellis | Self::MultiThroat)
+    }
 }
 
 pub fn black_hole_view(view: Option<Res<BridgeView>>) -> bool {
@@ -140,6 +156,7 @@ fn setup_controls(mut commands: Commands) {
                         });
                     }
                 });
+            crate::throats::spawn_buttons(panel);
         });
 }
 
@@ -151,7 +168,8 @@ fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAc
             }
             view.mode = match view.mode {
                 SimulationView::BlackHoles => SimulationView::Ellis,
-                SimulationView::Ellis => SimulationView::EinsteinRosen,
+                SimulationView::Ellis => SimulationView::MultiThroat,
+                SimulationView::MultiThroat => SimulationView::EinsteinRosen,
                 SimulationView::EinsteinRosen => SimulationView::BlackHoles,
             };
             match view.mode {
@@ -159,6 +177,8 @@ fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAc
                     cam.radius = 12.0;
                     cam.min_radius = 0.05;
                 }
+                // Its own signed-l camera (`throats::Observer`) drives this view.
+                SimulationView::MultiThroat => {}
                 SimulationView::EinsteinRosen => {
                     cam.radius = 48.0;
                     cam.elevation = 1.1;
@@ -195,15 +215,15 @@ fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAc
             view.time = 0.0;
             view.playing = false;
         }
-        BridgeAction::ToggleMatter if view.mode == SimulationView::Ellis => {
+        BridgeAction::ToggleMatter if view.mode.wormhole() => {
             view.matter_enabled = !view.matter_enabled;
             cam.is_moving = true;
         }
-        BridgeAction::Play if view.mode == SimulationView::Ellis && view.matter_enabled => {
+        BridgeAction::Play if view.mode.wormhole() && view.matter_enabled => {
             view.matter_playing = !view.matter_playing;
             cam.is_moving = true;
         }
-        BridgeAction::Reset if view.mode == SimulationView::Ellis => {
+        BridgeAction::Reset if view.mode.wormhole() => {
             view.matter_time = 0.0;
             cam.is_moving = true;
         }
@@ -239,7 +259,7 @@ fn update_controls(
             view.playing = false;
         }
     }
-    if view.mode == SimulationView::Ellis && view.matter_enabled && view.matter_playing {
+    if view.mode.wormhole() && view.matter_enabled && view.matter_playing {
         view.matter_time += time.delta_secs_f64();
     }
 }
@@ -264,7 +284,7 @@ fn draw_bridge(
     for (action, hovered, mut node, mut color) in &mut buttons {
         let shown = match action {
             BridgeAction::Toggle => true,
-            BridgeAction::ToggleMatter => view.mode == SimulationView::Ellis,
+            BridgeAction::ToggleMatter => view.mode.wormhole(),
             BridgeAction::Play | BridgeAction::Reset => view.mode != SimulationView::BlackHoles,
             BridgeAction::Earlier | BridgeAction::Later => {
                 view.mode == SimulationView::EinsteinRosen
@@ -278,22 +298,29 @@ fn draw_bridge(
         };
     }
     if view.mode != SimulationView::EinsteinRosen {
+        let dust = if !view.matter_enabled {
+            "off"
+        } else if view.matter_playing {
+            "playing"
+        } else {
+            "paused"
+        };
         for mut text in &mut status {
-            **text = if view.mode == SimulationView::Ellis {
-                format!(
-                    "Ellis wormhole | Dust {} | t={:.1} | pulse center l={:.1}\nPressureless test matter on fixed geometry | B: sky pairs | Drag/scroll: camera",
-                    if !view.matter_enabled {
-                        "off"
-                    } else if view.matter_playing {
-                        "playing"
-                    } else {
-                        "paused"
-                    },
+            **text = match view.mode {
+                SimulationView::Ellis => format!(
+                    "Ellis wormhole | Dust {dust} | t={:.1} | pulse center l={:.1}\nPressureless test matter on fixed geometry | B: sky pairs | Drag/scroll: camera",
                     view.matter_time,
                     8.0 - 0.5 * view.matter_time
-                )
-            } else {
-                "Black holes".into()
+                ),
+                SimulationView::MultiThroat => {
+                    let pulse = view.throats.geometry.profile.pulse;
+                    view.throats.status(&format!(
+                        "{dust}, t={:.1}, pulse l={:.1} | Drag: orbit, right-drag: look, scroll/Up/Down: move",
+                        view.matter_time,
+                        pulse.center - 0.5 * view.matter_time
+                    ))
+                }
+                _ => "Black holes".into(),
             };
         }
         return;
@@ -526,6 +553,71 @@ mod tests {
                     BridgeAction::Toggle,
                 );
             });
+        // Multi-throat smoke scenes: both exteriors, a throat and the central cavity, with
+        // asymmetric sky textures so a reversed end or direction is visible.
+        assert_eq!(
+            app.world().resource::<BridgeView>().mode,
+            SimulationView::MultiThroat
+        );
+        app.world_mut().resource_mut::<BridgeView>().matter_enabled = false;
+        let mut scenes = Vec::new();
+        for (name, l, turn, outcomes) in [
+            ("positive", 12.0, false, false),
+            ("throat", 4.2, false, false),
+            ("cavity", 0.0, false, false),
+            ("cavity-outcomes", 0.0, false, true),
+            ("negative", -12.0, true, false),
+        ] {
+            {
+                let mut view = app.world_mut().resource_mut::<BridgeView>();
+                let mut observer = crate::throats::Observer::new(l);
+                if turn {
+                    observer.turn_around();
+                }
+                if name.starts_with("cavity") {
+                    // Along the equator, where the trapped rays are.
+                    observer.look(std::f64::consts::FRAC_PI_2, 0.0);
+                }
+                view.throats.observer = observer;
+                view.throats.outcomes = outcomes;
+            }
+            app.world_mut().resource_mut::<OrbitalCamera>().is_moving = true;
+            app.update();
+            assert_eq!(
+                app.world().resource::<crate::compute::RenderFrameCount>().0,
+                0
+            );
+            for _ in 0..20 {
+                app.update();
+            }
+            assert!(
+                app.world().resource::<crate::compute::RenderFrameCount>().0 > 0,
+                "a still multi-throat scene accumulates"
+            );
+            scenes.push(save_scene(&app, &format!("target/multi-throat-{name}.png")));
+        }
+        let differs = |a: &[u8], b: &[u8]| {
+            a.iter()
+                .zip(b)
+                .take(800 * 450 * 4)
+                .filter(|(a, b)| a.abs_diff(**b) > 8)
+                .count()
+                > 5000
+        };
+        assert!(differs(&scenes[0], &scenes[4]), "the two exteriors differ");
+        assert!(
+            differs(&scenes[2], &scenes[3]),
+            "the outcome view replaces the skies"
+        );
+        app.world_mut().resource_mut::<BridgeView>().matter_enabled = true;
+        app.world_mut()
+            .resource_scope(|world, mut view: Mut<BridgeView>| {
+                apply_action(
+                    &mut view,
+                    &mut world.resource_mut::<OrbitalCamera>(),
+                    BridgeAction::Toggle,
+                );
+            });
         // Exercise the actual input system through widget presses, just as the UI does.
         let button = app
             .world_mut()
@@ -608,6 +700,10 @@ mod tests {
         assert_eq!(view.mode, SimulationView::Ellis);
         assert!(cam.is_moving);
         assert_eq!(cam.radius, 12.0);
+        cam.is_moving = false;
+        apply_action(&mut view, &mut cam, BridgeAction::Toggle);
+        assert_eq!(view.mode, SimulationView::MultiThroat);
+        assert!(cam.is_moving);
         apply_action(&mut view, &mut cam, BridgeAction::Toggle);
         assert_eq!(view.mode, SimulationView::EinsteinRosen);
         assert_eq!(cam.radius, 48.0);
@@ -623,8 +719,10 @@ mod tests {
         let mut cam = OrbitalCamera::default();
         apply_action(&mut view, &mut cam, BridgeAction::Later);
         assert_eq!(view.time, 0.0);
-        apply_action(&mut view, &mut cam, BridgeAction::Toggle);
-        apply_action(&mut view, &mut cam, BridgeAction::Toggle);
+        for _ in 0..3 {
+            apply_action(&mut view, &mut cam, BridgeAction::Toggle);
+        }
+        assert_eq!(view.mode, SimulationView::EinsteinRosen);
         for _ in 0..50 {
             apply_action(&mut view, &mut cam, BridgeAction::Later);
         }

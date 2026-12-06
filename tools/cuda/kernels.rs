@@ -9,6 +9,10 @@ mod ellis {
     include!("../../src/ellis.rs");
 }
 
+mod wormhole {
+    include!("../../src/wormhole/shared.rs");
+}
+
 // -- Thread indexing & scalar math intrinsics --------------------------------
 
 #[inline(always)]
@@ -3702,6 +3706,100 @@ pub unsafe fn bh_test_wormhole(cases: *const Vec4, results: *mut Vec4, count: u3
     unsafe {
         *results.add(2 * i as usize) = vec4(rhs[0], rhs[1], rhs[2], 0.0);
         *results.add(2 * i as usize + 1) = ray;
+    }
+}
+
+/// Legend of the ray-outcome view (verification/multi-throat.md), dimmed by turning points.
+#[cuda_device::device]
+fn outcome_color(status: u32, turns: u32) -> Vec3 {
+    let color = match status {
+        wormhole::ESCAPED_POSITIVE => vec3(0.2, 0.45, 1.0),
+        wormhole::ESCAPED_NEGATIVE => vec3(1.0, 0.55, 0.1),
+        wormhole::TRAPPED => vec3(0.1, 0.85, 0.3),
+        wormhole::UNRESOLVED_CRITICAL => vec3(1.0, 0.0, 1.0),
+        wormhole::UNRESOLVED_BUDGET => vec3(0.9, 0.1, 0.1),
+        wormhole::UNRESOLVED_NUMERICAL => vec3(1.0, 1.0, 0.0),
+        _ => vec3(1.0, 1.0, 1.0),
+    };
+    color / (1.0 + 0.5 * turns as f32)
+}
+
+/// Multi-throat wormhole of `src/wormhole/shared.rs`. `cam.pos` holds the unit normal n
+/// of increasing l at the camera, whose signed proper radial distance is `camera_l`.
+/// `flags`: bit 0 dust emission, bit 1 ray-outcome view.
+#[cuda_device::kernel]
+pub unsafe fn bh_multi_throat(
+    out_image: *mut Vec4, cam: *const Camera, geometry: *const wormhole::Geometry,
+    near_sky: *const Vec4, far_sky: *const Vec4,
+    width: u32, height: u32, near_w: u32, near_h: u32, far_w: u32, far_h: u32,
+    camera_l: f32, matter_time: f32, flags: u32,
+) {
+    let x = gid_x();
+    let y = gid_y();
+    if x >= width || y >= height { return; }
+    let cam = unsafe { &*cam };
+    let g = unsafe { &*geometry };
+    let normal = cam.pos;
+    let u = (2.0 * (x as f32 + 0.5 + cam.jitter_x) / width as f32 - 1.0) * cam.aspect * cam.tan_half_fov;
+    let v = (1.0 - 2.0 * (y as f32 + 0.5 + cam.jitter_y) / height as f32) * cam.tan_half_fov;
+    let sight = (u * cam.right - v * cam.up + cam.forward).normalize();
+    // Local orthonormal components: p along increasing l, b = sqrt(Q) times the rest.
+    let p = sight.dot(normal);
+    let transverse = sight - p * normal;
+    let transverse_norm = transverse.length();
+    // A radial ray has b = 0 and keeps φ = 0, so any finite tangent will do.
+    let tangent = if transverse_norm > 1e-8 { transverse / transverse_norm } else { cam.right };
+    let (q, _) = g.metric(camera_l);
+    let impact = sqrt(q) * transverse_norm;
+    let observer_time = if flags & 1 != 0 { Some(matter_time) } else { None };
+    let ray = g.trace(camera_l, p, impact, cam.max_iter, observer_time);
+    let glow = 0.2 * ray.intensity * vec3(1.0, 0.45, 0.12);
+    let output = if cam.debug_heatmap != 0 {
+        heatmap_color(ray.steps as f32 / cam.max_iter.max(1) as f32)
+    } else if flags & 2 != 0 {
+        outcome_color(ray.status, ray.turns)
+    } else if ray.status == wormhole::ESCAPED_POSITIVE || ray.status == wormhole::ESCAPED_NEGATIVE {
+        let l = ray.state[0];
+        let sc = sincos(ray.state[2]);
+        let radial = sc.y * normal + sc.x * tangent;
+        let angular = -sc.x * normal + sc.y * tangent;
+        let (q_end, _) = g.metric(l);
+        let side = if l > 0.0 { 1.0 } else { -1.0 };
+        // Outward direction on the end it reached: sign(l) p n(φ) + (b/R) u(φ).
+        let direction = (side * ray.state[1] * radial + impact * inverse_sqrt(q_end) * angular).normalize();
+        let sky = unsafe {
+            if ray.status == wormhole::ESCAPED_NEGATIVE { sample_skybox(direction, far_sky, far_w as i32, far_h as i32) }
+            else { sample_skybox(direction, near_sky, near_w as i32, near_h as i32) }
+        };
+        tonemap(sky + glow)
+    } else if ray.status == wormhole::TRAPPED {
+        // No asymptotic source reaches a confined vacuum ray; dust is a finite history.
+        tonemap(glow)
+    } else {
+        vec3(1.0, 0.0, 1.0)
+    };
+    unsafe { *out_image.add((y * width + x) as usize) = vec4_v3_f(output, 1.0); }
+}
+
+/// Per case (l, p, b, t): [Q' rhs, Q], [final l, p, φ, status], [steps, turns, affine,
+/// intensity], [Q'/2, n(l, t), 0, 0]. Traces carry dust at time t when `dust` != 0.
+#[cuda_device::kernel]
+pub unsafe fn bh_test_multi_throat(
+    geometry: *const wormhole::Geometry, cases: *const Vec4, results: *mut Vec4, count: u32, dust: u32,
+) {
+    let i = gid_x();
+    if i >= count { return; }
+    let g = unsafe { &*geometry };
+    let c = unsafe { *cases.add(i as usize) };
+    let rhs = g.rhs([c.x, c.y, 0.0], c.z);
+    let (q, half_dq) = g.metric(c.x);
+    let ray = g.trace(c.x, c.y, c.z, 100_000, if dust != 0 { Some(c.w) } else { None });
+    let out = 4 * i as usize;
+    unsafe {
+        *results.add(out) = vec4(rhs[0], rhs[1], rhs[2], q);
+        *results.add(out + 1) = vec4(ray.state[0], ray.state[1], ray.state[2], ray.status as f32);
+        *results.add(out + 2) = vec4(ray.steps as f32, ray.turns as f32, ray.affine, ray.intensity);
+        *results.add(out + 3) = vec4(half_dq, g.dust_density(c.x, c.w, q), 0.0, 0.0);
     }
 }
 

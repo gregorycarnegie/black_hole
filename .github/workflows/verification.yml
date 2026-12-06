@@ -11,6 +11,8 @@ on:
       - 'verification/fixtures/horizon-binary32.csv'
       - 'verification/fixtures/ellis-rhs.csv'
       - 'verification/fixtures/ellis-dust.csv'
+      - 'verification/fixtures/multi-throat-rhs.csv'
+      - 'verification/fixtures/multi-throat-dust.csv'
       - 'verification/fixtures/kernels.sexp'
       - 'verification/fixtures/kernels-branching.sexp'
       - 'verification/check.py'

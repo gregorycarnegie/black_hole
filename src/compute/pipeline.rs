@@ -102,6 +102,9 @@ pub struct GeodesicPipeline {
     bound_other_sky_handle: Option<Handle<Image>>,
     last_objects: Option<GpuObjectsUniform>,
     last_disk: Option<GpuDiskUniform>,
+    /// Multi-throat geometry descriptor, uploaded only when it changes.
+    geometry_buf: CudaSlice<u8>,
+    last_geometry: Option<Vec<u8>>,
     /// Costliest-tiles-first order for the single-hole kernels (checklist P1.5).
     tile_order: Option<TileOrder>,
     swarm: SwarmDevice,
@@ -278,6 +281,8 @@ pub fn init_geodesic_pipeline(mut commands: Commands) {
         bound_other_sky_handle: None,
         last_objects: None,
         last_disk: None,
+        geometry_buf: cuda.alloc_zeros::<u8>(size_of::<black_hole::wormhole::shared::Geometry>()),
+        last_geometry: None,
         tile_order: None,
         swarm: SwarmDevice::new(),
         // Started on demand: OptiX reserves a 512 MB queue.
@@ -327,6 +332,7 @@ pub struct GeodesicSources<'w> {
     skybox_data: Option<Res<'w, SkyboxData>>,
     other_skybox_data: Option<Res<'w, OtherSkyboxData>>,
     swarm: Option<Res<'w, Swarm>>,
+    view: Option<Res<'w, crate::bridge::BridgeView>>,
 }
 
 pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets<GpuImage>>) {
@@ -393,6 +399,18 @@ pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets
     if pipeline.last_disk != Some(gpu_disk) {
         cuda.memcpy_htod(bytemuck::bytes_of(&gpu_disk), &mut pipeline.disk_buf);
         pipeline.last_disk = Some(gpu_disk);
+    }
+
+    if let Some(view) = sources
+        .view
+        .as_ref()
+        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
+    {
+        let bytes = bytemuck::bytes_of(&view.throats.geometry.gpu);
+        if pipeline.last_geometry.as_deref() != Some(bytes) {
+            cuda.memcpy_htod(bytes, &mut pipeline.geometry_buf);
+            pipeline.last_geometry = Some(bytes.to_vec());
+        }
     }
 
     // Swarm phases move every frame, so upload them whenever bodies are shown.
@@ -531,6 +549,250 @@ fn wormhole_image_selects_the_proved_critical_impact_sky() {
     }
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires a CUDA GPU; checks the multi-throat image kernel against the allowed set"]
+fn multi_throat_image_selects_skies_by_the_asymptotic_end() {
+    let cuda = shared_cuda();
+    let g = black_hole::wormhole::Profile::rational(4.0, 4.0, 4.0)
+        .validate()
+        .unwrap();
+    let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+    let near = cuda.clone_htod(&[[4.0_f32, 0.0, 0.0, 1.0]]);
+    let far = cuda.clone_htod(&[[0.0_f32, 0.0, 4.0, 1.0]]);
+    let (width, height) = (128_u32, 96_u32);
+    let normal = crate::camera::OrbitalCamera::default()
+        .position()
+        .normalize();
+    let red = |c: &[f32]| c[0] > 0.9 && c[2] == 0.0;
+    let blue = |c: &[f32]| c[2] > 0.9 && c[0] == 0.0;
+    let dark = |c: &[f32]| c[..3].iter().all(|&x| x < 1e-3);
+    let near_rgb = |rgb: [f32; 3]| move |c: &[f32]| (0..3).all(|i| (c[i] - rgb[i]).abs() < 1e-3);
+    // From the cavity, look along the equator: its edge holds the trapped rays.
+    let along = normal.cross(Vec3::Y).normalize();
+    // (camera l, forward, outcome view)
+    for (l, forward, outcomes) in [
+        (12.0_f32, -normal, 0),
+        (-12.0, normal, 0),
+        (0.0, along, 0),
+        (0.0, along, 2),
+    ] {
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let camera = GpuCameraUniform {
+            pos: normal.into(),
+            right: right.into(),
+            up: up.into(),
+            forward: forward.into(),
+            aspect: 4.0 / 3.0,
+            tan_half_fov: (60.0_f32.to_radians() * 0.5).tan(),
+            max_iter: 10_000,
+            ..GpuCameraUniform::zeroed()
+        };
+        let cam = cuda.clone_htod(bytemuck::bytes_of(&camera));
+        let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+        let mut launch = cuda.stream.launch_builder(&cuda.multi_throat);
+        launch.arg(&mut output);
+        launch.arg(&cam);
+        launch.arg(&geometry);
+        launch.arg(&near);
+        launch.arg(&far);
+        launch.arg(&width);
+        launch.arg(&height);
+        for _ in 0..4 {
+            launch.arg(&1_u32);
+        }
+        launch.arg(&l);
+        launch.arg(&0.0_f32);
+        launch.arg(&outcomes);
+        unsafe {
+            launch
+                .launch(block_launch_config(width, height, (16, 16)))
+                .unwrap();
+        }
+        let pixels = cuda.clone_dtoh(&output);
+        let mut counts = [0; 3];
+        for y in 0..height {
+            for x in 0..width {
+                let u = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0)
+                    * camera.aspect
+                    * camera.tan_half_fov;
+                let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * camera.tan_half_fov;
+                let sight = (u * right - v * up + forward).normalize();
+                let p = sight.dot(normal);
+                let b2 = g.profile.q(l as f64) * (sight - p * normal).length_squared() as f64;
+                let color = &pixels[((y * width + x) * 4) as usize..][..4];
+                assert!(color.iter().all(|c| c.is_finite()));
+                if (b2 / 64.0 - 1.0).abs() < 1e-3 {
+                    continue;
+                }
+                let crosses = b2 < 64.0;
+                let ok = match (l, outcomes) {
+                    // Exterior: below the throat impact the ray reaches the other end.
+                    (12.0, _) => {
+                        if crosses {
+                            blue(color)
+                        } else {
+                            red(color)
+                        }
+                    }
+                    (-12.0, _) => {
+                        if crosses {
+                            red(color)
+                        } else {
+                            blue(color)
+                        }
+                    }
+                    // Cavity: escapes along its radial direction, else trapped and dark.
+                    (_, 0) if crosses => {
+                        if p > 0.0 {
+                            red(color)
+                        } else {
+                            blue(color)
+                        }
+                    }
+                    (_, 0) => dark(color),
+                    _ if crosses && p < 0.0 => near_rgb([1.0, 0.55, 0.1])(color),
+                    _ if crosses => near_rgb([0.2, 0.45, 1.0])(color),
+                    _ => near_rgb([0.1, 0.85, 0.3])(color),
+                };
+                assert!(
+                    ok,
+                    "l={l} outcomes={outcomes} ({x},{y}) b²={b2} p={p}: {color:?}"
+                );
+                counts[usize::from(crosses) + usize::from(crosses && p > 0.0)] += 1;
+            }
+        }
+        // Every scene shows both classes; the cavity view shows trapped rays.
+        assert!(
+            counts[0] > 100 && counts[1] + counts[2] > 100,
+            "l={l}: {counts:?}"
+        );
+    }
+}
+
+/// Multi-throat spec, performance: `bh_multi_throat` against `bh_wormhole` at 960×540,
+/// camera at |l| = 12 looking at the throat, vacuum, launches interleaved, CUDA events,
+/// median of 20 after three warm-ups. Each preset is also timed from l = 0.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a CUDA GPU; run with --release -- --ignored --nocapture"]
+fn multi_throat_benchmark() {
+    let cuda = shared_cuda();
+    for (name, f) in [
+        ("bh_wormhole", &cuda.wormhole),
+        ("bh_multi_throat", &cuda.multi_throat),
+    ] {
+        println!(
+            "{name}: {} registers, {} local bytes per thread",
+            f.num_regs().unwrap(),
+            f.local_size_bytes().unwrap()
+        );
+    }
+    let (width, height) = (960_u32, 540_u32);
+    let near = cuda.clone_htod(&[[4.0_f32, 0.0, 0.0, 1.0]]);
+    let far = cuda.clone_htod(&[[0.0_f32, 0.0, 4.0, 1.0]]);
+    let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+    let orbit = crate::camera::OrbitalCamera {
+        radius: 12.0,
+        ..default()
+    };
+    let normal = orbit.position().normalize();
+    let camera = |forward: Vec3| {
+        let right = forward.cross(Vec3::Y).normalize();
+        GpuCameraUniform {
+            pos: normal.into(),
+            right: right.into(),
+            up: right.cross(forward).into(),
+            forward: forward.into(),
+            aspect: width as f32 / height as f32,
+            tan_half_fov: orbit.tan_half_fov(),
+            wormhole_radius: black_hole::ellis::THROAT_RADIUS,
+            max_iter: 10_000,
+            ..GpuCameraUniform::zeroed()
+        }
+    };
+    let ellis_camera = GpuCameraUniform {
+        pos: orbit.position().into(),
+        right: orbit.right().into(),
+        up: orbit.up().into(),
+        forward: orbit.forward().into(),
+        ..camera(-normal)
+    };
+    let along = normal.cross(Vec3::Y).normalize();
+    let timing = Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT);
+    let config = block_launch_config(width, height, (16, 16));
+    let mut time = |launch: &mut dyn FnMut(&mut CudaSlice<f32>)| {
+        let mut t = Vec::new();
+        for round in 0..23 {
+            let start = cuda.stream.record_event(timing).unwrap();
+            launch(&mut output);
+            let end = cuda.stream.record_event(timing).unwrap();
+            end.synchronize().unwrap();
+            if round >= 3 {
+                t.push(start.elapsed_ms(&end).unwrap());
+            }
+        }
+        t.sort_unstable_by(f32::total_cmp);
+        t[t.len() / 2]
+    };
+    let ellis_cam = cuda.clone_htod(bytemuck::bytes_of(&ellis_camera));
+    let mut ellis_launch = |output: &mut CudaSlice<f32>| {
+        let mut launch = cuda.stream.launch_builder(&cuda.wormhole);
+        launch.arg(output);
+        launch.arg(&ellis_cam);
+        launch.arg(&near);
+        launch.arg(&far);
+        launch.arg(&width);
+        launch.arg(&height);
+        for _ in 0..4 {
+            launch.arg(&1_u32);
+        }
+        launch.arg(&0.0_f32);
+        launch.arg(&0_u32);
+        unsafe { launch.launch(config).unwrap() };
+    };
+    let ellis = time(&mut ellis_launch);
+    println!("Ellis (bh_wormhole), l = 12: median {ellis:.3} ms");
+    for preset in black_hole::wormhole::presets() {
+        let g = preset.profile.validate().unwrap();
+        let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+        let mut row = Vec::new();
+        for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+            let cam = cuda.clone_htod(bytemuck::bytes_of(&camera(forward)));
+            row.push(time(&mut |output| {
+                let mut launch = cuda.stream.launch_builder(&cuda.multi_throat);
+                launch.arg(output);
+                launch.arg(&cam);
+                launch.arg(&geometry);
+                launch.arg(&near);
+                launch.arg(&far);
+                launch.arg(&width);
+                launch.arg(&height);
+                for _ in 0..4 {
+                    launch.arg(&1_u32);
+                }
+                launch.arg(&l);
+                launch.arg(&0.0_f32);
+                launch.arg(&0_u32);
+                unsafe { launch.launch(config).unwrap() };
+            }));
+        }
+        println!(
+            "{}: l = 12 median {:.3} ms ({:.2}× Ellis), l = 0 median {:.3} ms",
+            preset.name,
+            row[0],
+            row[0] / ellis,
+            row[1]
+        );
+    }
+    // Timed again last, so a GPU clock ramp cannot favour either kernel.
+    println!(
+        "Ellis (bh_wormhole), l = 12, again: median {:.3} ms",
+        time(&mut ellis_launch)
+    );
+}
+
 pub fn dispatch_geodesic(
     pipeline: Option<ResMut<GeodesicPipeline>>,
     camera: Option<Res<CameraUniform>>,
@@ -551,9 +813,9 @@ pub fn dispatch_geodesic(
     let cuda = shared_cuda();
     cuda.bind_to_thread();
 
-    let wormhole = camera
-        .as_ref()
-        .is_some_and(|camera| camera.wormhole_radius > 0.0);
+    // An explicit mode tag picks the kernel; the camera's metric fields only feed it.
+    let mode = view.as_ref().map(|view| view.mode).unwrap_or_default();
+    let wormhole = mode.wormhole();
     let single_source = pipeline
         .last_objects
         .as_ref()
@@ -569,7 +831,7 @@ pub fn dispatch_geodesic(
             .as_ref()
             .is_some_and(|disk| disk.model != 1);
     #[cfg(feature = "optix")]
-    if !wormhole && !pipeline.optix_bodies.is_empty() {
+    if mode == crate::bridge::SimulationView::BlackHoles && !pipeline.optix_bodies.is_empty() {
         let experiments = active_experiments(single_source, experiments.as_deref());
         let cfg = ray_launch_config(pipeline.width, pipeline.height, single_source);
         render_swarm_with_optix(&mut pipeline, experiments, cfg);
@@ -584,6 +846,7 @@ pub fn dispatch_geodesic(
         ref other_skybox_buf,
         ref swarm,
         ref mut tile_order,
+        ref geometry_buf,
         width,
         height,
         sky_width,
@@ -605,9 +868,17 @@ pub fn dispatch_geodesic(
         } else {
             (skybox_buf, sky_width, sky_height)
         };
-        let mut builder = cuda.stream.launch_builder(&cuda.wormhole);
+        let multi_throat = mode == crate::bridge::SimulationView::MultiThroat;
+        let mut builder = cuda.stream.launch_builder(if multi_throat {
+            &cuda.multi_throat
+        } else {
+            &cuda.wormhole
+        });
         builder.arg(geodesic_buf);
         builder.arg(camera_buf);
+        if multi_throat {
+            builder.arg(geometry_buf);
+        }
         builder.arg(skybox_buf);
         builder.arg(far_sky);
         builder.arg(&width);
@@ -616,15 +887,28 @@ pub fn dispatch_geodesic(
         builder.arg(&sky_height);
         builder.arg(&far_w);
         builder.arg(&far_h);
-        let (matter_time, matter_enabled) = view.map_or((0.0_f32, 0_u32), |view| {
+        let (matter_time, matter_enabled) = view.as_ref().map_or((0.0_f32, 0_u32), |view| {
             (view.matter_time as f32, u32::from(view.matter_enabled))
         });
-        builder.arg(&matter_time);
-        builder.arg(&matter_enabled);
+        let camera_l = view
+            .as_ref()
+            .map_or(0.0, |view| view.throats.observer.l as f32);
+        let flags = matter_enabled
+            | view
+                .as_ref()
+                .map_or(0, |view| u32::from(view.throats.outcomes) << 1);
+        if multi_throat {
+            builder.arg(&camera_l);
+            builder.arg(&matter_time);
+            builder.arg(&flags);
+        } else {
+            builder.arg(&matter_time);
+            builder.arg(&matter_enabled);
+        }
         unsafe {
             builder
                 .launch(cfg)
-                .expect("CUDA bh_wormhole kernel launch failed");
+                .expect("CUDA wormhole kernel launch failed");
         }
         return;
     }

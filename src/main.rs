@@ -10,6 +10,7 @@ mod controller;
 mod grid;
 mod simulation;
 mod swarm;
+mod throats;
 mod ui;
 
 fn main() {

@@ -10,10 +10,12 @@ use cudarc::{
 
 pub const PTX: &str = include_str!("kernels.ptx");
 
-pub const KERNEL_NAMES: [&str; 29] = [
+pub const KERNEL_NAMES: [&str; 31] = [
     "bh_test_dust",
     "bh_wormhole",
     "bh_test_wormhole",
+    "bh_multi_throat",
+    "bh_test_multi_throat",
     "bh_geodesic",
     "bh_geodesic_single",
     "bh_geodesic_scalar",
@@ -61,6 +63,8 @@ pub struct CudaKernels {
     pub geodesic_swarm: CudaFunction,
     pub wormhole: CudaFunction,
     pub test_wormhole: CudaFunction,
+    pub multi_throat: CudaFunction,
+    pub test_multi_throat: CudaFunction,
     pub test_dust: CudaFunction,
     pub accumulate: CudaFunction,
     pub check_relativity: CudaFunction,
@@ -129,6 +133,8 @@ impl CudaKernels {
             test_dust: load("bh_test_dust")?,
             wormhole: load("bh_wormhole")?,
             test_wormhole: load("bh_test_wormhole")?,
+            multi_throat: load("bh_multi_throat")?,
+            test_multi_throat: load("bh_test_multi_throat")?,
             geodesic: load("bh_geodesic")?,
             geodesic_single,
             geodesic_scalar,
@@ -236,12 +242,16 @@ pub fn ptx_recorded_sha256() -> Option<&'static str> {
 }
 
 pub fn kernels_source_sha256() -> String {
-    const SOURCES: [(&str, &[u8]); 6] = [
+    const SOURCES: [(&str, &[u8]); 7] = [
         (
             "tools/cuda/kernels.rs",
             include_bytes!("../../tools/cuda/kernels.rs"),
         ),
         ("src/ellis.rs", include_bytes!("../ellis.rs")),
+        (
+            "src/wormhole/shared.rs",
+            include_bytes!("../wormhole/shared.rs"),
+        ),
         (
             "tools/cuda/oxide/Cargo.toml",
             include_bytes!("../../tools/cuda/oxide/Cargo.toml"),

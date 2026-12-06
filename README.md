@@ -24,7 +24,7 @@ Simulates null geodesics (light paths) in Kerr spacetime in mass-independent gra
 6. **Skyboxes** — a procedural checker grid plus bilinearly filtered equirectangular HDR space backgrounds sampled along each ray's lensed escape direction
 7. **Polarized transfer** — transported polarization basis, Stokes I/Q/U/V, power-law synchrotron emission, scalar absorption, Faraday rotation and conversion, and selectable diagnostic views
 8. **Filmic lighting** — an ACES curve approximation applied after combining disk and background lighting
-9. **Wormholes** — CUDA ray tracing through an Ellis throat between two skies, plus an evolving Einstein–Rosen spatial embedding. Both have Lean-checked equations; the Einstein–Rosen bridge is nontraversable.
+9. **Wormholes** — CUDA ray tracing through an Ellis throat between two skies, through wormholes with two to five throats and trapped-light cavities between them, plus an evolving Einstein–Rosen spatial embedding. All have Lean-checked equations; the Einstein–Rosen bridge is nontraversable.
 
 ## Controls
 
@@ -36,10 +36,13 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 |-----------------|------------------------------------------------|
 | Left mouse drag | Orbit camera                                   |
 | Scroll wheel    | Zoom in/out                                    |
-| W               | Cycle black holes / ray-traced Ellis wormhole / Einstein–Rosen diagram |
+| W               | Cycle black holes / ray-traced Ellis wormhole / multi-throat wormhole / Einstein–Rosen diagram |
 | Left / Right    | In the Einstein–Rosen diagram: step Kruskal time by 0.05; pause |
 | Space / R       | In wormhole modes: play/pause / reset dust time or Einstein–Rosen v to 0 |
-| D               | Toggle the evolving test-dust emission in the Ellis wormhole |
+| D               | Toggle the evolving test-dust emission in the Ellis and multi-throat wormholes |
+| L / Y / U       | Multi-throat: next preset / decrease / increase k = C/σ² |
+| J / T / V       | Multi-throat: jump to the next throat or equator / turn around / ray-outcome view |
+| Up / Down, right drag | Multi-throat: move along l through the throats / look around |
 | `[` / `]`       | Decrease / increase FOV                        |
 | `-` / `=`       | Decrease / increase render scale (25 – 100 %)  |
 | Q / E           | Decrease / increase Kerr spin, or selected binary-hole spin magnitude (±0.05) |
@@ -157,6 +160,8 @@ The spacetime grid is drawn each frame using Bevy's `Gizmos` API, with vertex Y-
 The ray-traced Ellis view uses the metric and camera-to-sky construction in [James et al., *Visualizing Interstellar's Wormhole*](https://arxiv.org/abs/1502.03809), Eqs. (1), (2), (13), and (16). `W` enters this mode; drag to orbit, scroll to approach the throat, use `[` / `]` for field of view, and `B` to cycle pairs of skies. The first sky is the current background and the second is the next background in the list. Rays may cross the throat or turn back to their starting side. The CUDA renderer uses the existing temporal accumulation and tone mapping. Magenta identifies unresolved rays, including a narrow band around the critical photon orbit.
 
 The Ellis throat radius is fixed at 4 scene-length units. These are arbitrary length units for this massless metric, rather than a gravitational radius defined by its mass. A pressureless test-dust pulse flows through the throat with coordinate speed -0.5c. Its density is an exact time-dependent solution of the relativistic continuity equation. The renderer samples its optically thin emission at retarded time, including the fluid-frame Doppler factor. Space pauses/resumes the flow, R rewinds it, and D hides/shows the matter. Geometry remains prescribed: supporting exotic matter, gravitational backreaction, pressure, magnetic fields, and stability are not evolved. [Ellis equations, proof coverage, and numerical tests](verification/ellis.md) document the implementation.
+
+The multi-throat view uses Q(l) = l² + a² + Σ Cσ²/(σ² + (l − d)²) in place of l² + a². The default (a = σ = 4, C = 4σ²) has two throats at l = ±4 and an equator at l = 0, where light can be trapped. The camera can travel through either throat into the cavity. `L` cycles presets with one to five throats, and the panel lists the validated throats. Every geometry is checked on the host before it is used. Edits that would make an unresolved geometry are refused. The renderer predicts each ray's end from the allowed set Q ≥ b² and integrates only to confirm it. `V` colours rays by outcome. [Multi-throat equations, proofs, and tests](verification/multi-throat.md) document the implementation.
 
 The bridge view follows [Collas & Klein, *Embeddings and time evolution of the Schwarzschild wormhole*](https://arxiv.org/abs/1107.4871), Eqs. (3), (5), (21), (22), and (24). Its two colors distinguish the two signed spatial sheets. Embedding height is an auxiliary Euclidean coordinate, not a physical travel direction. The original [Einstein & Rosen paper (1935)](https://doi.org/10.1103/PhysRev.48.73) motivates the two-sheet construction; this view uses the modern Schwarzschild/Kruskal extension. [Fuller & Wheeler (1962)](https://doi.org/10.1103/PhysRev.128.919) analyze its causal obstruction.
 

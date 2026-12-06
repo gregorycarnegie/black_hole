@@ -12,7 +12,7 @@ rev = "v4.35.0"
 
 [[lean_lib]]
 name = "BlackHole"
-extraDepTargets = ["horizonFixtures", "kernelFixtures", "branchingFixtures", "ellisFixtures", "ellisDustFixtures"]
+extraDepTargets = ["horizonFixtures", "kernelFixtures", "branchingFixtures", "ellisFixtures", "ellisDustFixtures", "multiThroatFixtures", "multiThroatDustFixtures"]
 
 [[input_file]]
 name = "ellisDustFixtures"
@@ -22,6 +22,16 @@ text = true
 [[input_file]]
 name = "ellisFixtures"
 path = "fixtures/ellis-rhs.csv"
+text = true
+
+[[input_file]]
+name = "multiThroatFixtures"
+path = "fixtures/multi-throat-rhs.csv"
+text = true
+
+[[input_file]]
+name = "multiThroatDustFixtures"
+path = "fixtures/multi-throat-dust.csv"
 text = true
 
 [[input_file]]

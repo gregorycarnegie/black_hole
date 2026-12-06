@@ -6,6 +6,23 @@
 
 - The binary32 cube root of the ISCO calculation is now `libm::cbrtf`, the same on every platform. Before, `f32::cbrt` called the platform `cbrtf`. On Windows that is the UCRT's, which is 2.6 u out, so the 2 u assumed by `Binary32Bounds.lean` (obligation F1) failed and `tests/exhaustive_binary32.rs` measured ISCO errors of 21.4 u. Windows now measures 1.0 u, 6.2 u (horizon) and 17.2 u (ISCO), the same as x86_64 Linux.
 
+### Added
+
+- A multi-throat wormhole view, after the Ellis view in the `W` cycle. Q(l) = l² + a² + Σ C_j σ_j²/(σ_j² + (l − d_j)²) gives two to five throats with optical cavities between them, still between two skies. The default is the double throat a = σ = 4, k = C/σ² = 4. Presets also cover a single rational throat, the degenerate quartic case, the Ellis limit, an asymmetric pair, and chains of three, four and five throats.
+- Every geometry is validated on the host in binary64. Extrema are bracketed inside an analytic bound on Q', and minima and maxima must alternate. Cavities shallower than a 1e-3 relative gap are refused rather than guessed.
+- The camera has a signed l and can move through the throats (`Up`/`Down`, `J`, `T`, right-drag). `V` shows ray outcomes.
+- The new CUDA kernel `bh_multi_throat` shares its solver (`src/wormhole/shared.rs`) with the host. It classifies each ray exactly from the allowed set Q ≥ b² (escaped to either end, trapped, or critical band) before integrating it. Trapped rays are dark in vacuum.
+- Two independent binary64 references check the solver: quadrature with analytic turning points, and Dormand–Prince. The worst angle error is 5.6e-6 rad away from the critical band, and the worst GPU–host error is 4.5e-5 rad with no status mismatches.
+- `verification/BlackHole/MultiThroat.lean` proves for the one-bump family:
+  - the throat and equator locations, values and curvatures, and that the throats are global minima;
+  - the Ellis reduction at C = 0, and Hamilton's equations with null conservation;
+  - the turning points, and crossing of both throats by subcritical rays;
+  - that the throats are unstable light rings and the equator a stable one;
+  - that light confined to the cavity stays there;
+  - the dust continuity equation;
+  - two kernel-checked rational fixtures.
+- On an RTX 4090 at 960×540, an exterior double-throat frame takes 1.93–2.30× the Ellis frame time, and the Ellis limit 1.23–1.33×. The Ellis kernel is unchanged. Details are in `RENDERING_PERFORMANCE.md`.
+
 ## 0.6.2 - 2026-12-05
 
 ### Changed

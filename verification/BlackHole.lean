@@ -6,6 +6,7 @@ public import BlackHole.Schwarzschild
 public import BlackHole.EinsteinRosen
 public import BlackHole.Ellis
 public import BlackHole.EllisDust
+public import BlackHole.MultiThroat
 public import BlackHole.MetricInverse
 public import BlackHole.BinaryCurvature
 public import BlackHole.Calculus

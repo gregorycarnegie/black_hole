@@ -568,6 +568,47 @@ Same `kernels.rs`, PTX from cuda-oxide e027ac32 against v0.5.0 (32b93c10, built 
 
 All three still use 255 registers. The images are unchanged: no pixel differs from `bh_geodesic` by more than 1/255, and the largest channel differences (0, 0, 0.0009 and 0.0021) are the same as before. The lower spill is likely the release's local-array auto-unroll. Not repeated across sessions.
 
+## Multi-throat wormhole
+
+This section compares `bh_multi_throat` ([verification/multi-throat.md](verification/multi-throat.md)) with the Ellis kernel `bh_wormhole`.
+
+**Setup.** RTX 4090, driver 621.01, checked-in PTX, release build. Both kernels render 960×540 with 16×16 blocks, `max_iter` 10,000, vacuum (no dust) and the outcome view off. The camera has the default field of view and sits at l = 12, looking at the throat. For each preset, the multi-throat kernel is also timed from l = 0, looking along the equator. Each figure is the median of 20 CUDA-event timings after three warm-up launches. Ellis is timed both first and last in each run.
+
+**Run.** `cargo test --release --bin black_hole -- --ignored multi_throat_benchmark --nocapture` [Benchmark](src/compute/pipeline.rs#L680)
+
+**Results.** The table gives the range over three runs. A fourth run's first Ellis figure, 4.7 ms, came from a cold GPU, so that run is not used.
+
+| Scene | l = 12 (ms) | × Ellis | l = 0 (ms) |
+|-------|------------:|--------:|-----------:|
+| Ellis (`bh_wormhole`) | 0.83–0.89 | 1 | — |
+| Ellis limit, C = 0 | 1.09–1.10 | 1.23–1.33 | 1.13 |
+| Single rational throat, k = 0.5 | 1.30–1.40 | 1.57–1.58 | 1.25–1.32 |
+| **Double throat, a = σ = k = 4** | 1.59–2.03 | **1.93–2.30** | 0.75–0.81 |
+| Degenerate quartic, k = 1 | 1.82–2.12 | 2.05–2.56 | 1.82–1.94 |
+| Asymmetric double throat | 1.86–1.90 | 2.09–2.30 | 1.49–1.50 |
+| Three throats | 2.92–3.14 | 3.30–3.76 | 2.14–2.84 |
+| Four throats | 3.67–4.12 | 4.16–4.99 | 1.53–1.57 |
+| Five throats | 3.76–4.05 | 4.24–4.91 | 4.14–4.25 |
+
+**Registers.** 52 per thread for `bh_wormhole` and 63 for `bh_multi_throat`. Neither uses local memory.
+
+**Ellis regression.** None. Apart from relabelled branch targets, the Ellis kernel's PTX is identical before and after this change.
+
+**Against the budget.** The spec allows the exterior double throat at most 2× the Ellis per-ray cost. It measures 1.93–2.30×, so it is at the limit and above it in two of three runs.
+
+**Same scene.** The Ellis limit renders exactly the Ellis scene. There, the general metric and classification cost 23–33% more per frame.
+
+**Why the double throat costs more (not measured).** Its throat impact is b = 8, against b = 4 for Ellis. A larger share of the frame therefore crosses to the other end, which is the longer path, and this is the likely reason for the rest of the overhead. Per-ray step counts were not recorded.
+
+**N-throat scenes.** Cost grows with the number of bumps: each step evaluates every bump, and the escape radius grows with the outermost bump.
+
+**Not measured yet:**
+
+- p95 frame times and the end-to-end frame time;
+- step-count statistics and outcome fractions;
+- dust on, and the diagnostics view;
+- a matched rerun of the Kerr baseline.
+
 ## Experiment order
 
 1. **Measure the interactive frame.** Fix the camera, spin, disk preset, pixel dimensions, and render mode for each comparison. Start with single-hole thermal intensity, then compare polarized or synchrotron-heavy rendering and the binary scene. Include a view with a prominent photon ring and measure the Ellis kernel separately if the wormhole view is slow. Record median and 95th-percentile frame times after warm-up. Time the geodesic and accumulation kernels with CUDA events. Measure the host wait/readback, Bevy texture upload, and total frame time separately. Use the `H` heatmap to locate long rays and count rejected attempts separately from outer iterations. If a few long-running rays dominate, check warp divergence, register pressure, and spills before changing block size or splitting up the ray work. [Existing CUDA-event example](tests/common/gpu.rs#L229) · [Kernel dispatch](src/compute/pipeline.rs#L356) · [Display path](src/compute/accumulate.rs#L156)

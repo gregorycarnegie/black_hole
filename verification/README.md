@@ -83,6 +83,10 @@ The [Ellis ray-tracing notes](ellis.md) cover the traversable metric, shared
 Rust/CUDA solver, Lean-checked RHS fixture, and GPU image tests.
 They also describe the evolving pressureless test-dust pulse, retarded emission,
 and the continuity, timelike-flow, and density-fixture proofs in `EllisDust.lean`.
+The [multi-throat notes](multi-throat.md) cover the rational-bump profiles,
+host validation of their extrema, the exact outcome classification, the
+`MultiThroat.lean` proofs (throats, equator, light-ring stability, cavity
+confinement, dust continuity, fixtures), and the GPU parity and image tests.
 
 All lengths below are in gravitational radii, with G = c = M = 1. Theorems state
 their hypotheses explicitly; they do not establish that every runtime input

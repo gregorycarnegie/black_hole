@@ -411,18 +411,24 @@ fn halton(mut i: u32, base: u32) -> f32 {
     r
 }
 
+type ThroatKey = (
+    crate::throats::Observer,
+    bool,
+    black_hole::wormhole::Profile,
+);
+
 fn sync_camera_uniform(
     cam: Res<OrbitalCamera>,
     (objects, view): (Res<SimObjects>, Option<Res<crate::bridge::BridgeView>>),
     mut uniform: ResMut<CameraUniform>,
     (mut counter, mut last_matter): (ResMut<StillFrameCounter>, Local<Option<(bool, f64)>>),
-    mut render_fc: ResMut<RenderFrameCount>,
-    mut parity: ResMut<FrameParity>,
+    mut last_throats: Local<Option<ThroatKey>>,
+    (mut render_fc, mut parity): (ResMut<RenderFrameCount>, ResMut<FrameParity>),
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let matter = view
         .as_ref()
-        .filter(|view| view.mode == crate::bridge::SimulationView::Ellis)
+        .filter(|view| view.mode.wormhole())
         .map(|view| {
             (
                 view.matter_enabled,
@@ -435,6 +441,35 @@ fn sync_camera_uniform(
         });
     let matter_changed = *last_matter != matter;
     *last_matter = matter;
+    // Any change of the multi-throat camera, geometry or outcome view restarts history.
+    let throats = view
+        .as_ref()
+        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
+        .map(|view| {
+            (
+                view.throats.observer,
+                view.throats.outcomes,
+                view.throats.geometry.profile.clone(),
+            )
+        });
+    let throats_changed = *last_throats != throats;
+    *last_throats = throats;
+    // The multi-throat kernel reads n (increasing l) from `pos`, with the observer's frame.
+    let (pos, right, up, forward) = match view
+        .as_ref()
+        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
+    {
+        Some(view) => {
+            let o = view.throats.observer;
+            (
+                o.normal.as_vec3(),
+                o.right().as_vec3(),
+                o.up.as_vec3(),
+                o.forward.as_vec3(),
+            )
+        }
+        None => (cam.position(), cam.right(), cam.up(), cam.forward()),
+    };
     let wormhole_radius =
         if view.is_some_and(|view| view.mode == crate::bridge::SimulationView::Ellis) {
             black_hole::ellis::THROAT_RADIUS
@@ -457,6 +492,7 @@ fn sync_camera_uniform(
     // 0 means "reset accumulation", ≥1 means "blend".
     let scene_moving = cam.is_moving
         || matter_changed
+        || throats_changed
         || objects.is_changed()
         || uniform.wormhole_radius != wormhole_radius
         || uniform.polarization_view != cam.polarization_view
@@ -485,13 +521,13 @@ fn sync_camera_uniform(
     }
 
     *uniform = CameraUniform {
-        pos: cam.position(),
+        pos,
         _pad0: 0.0,
-        right: cam.right(),
+        right,
         _pad1: 0.0,
-        up: cam.up(),
+        up,
         _pad2: 0.0,
-        forward: cam.forward(),
+        forward,
         _pad3: 0.0,
         tan_half_fov: cam.tan_half_fov(),
         aspect,
@@ -879,6 +915,50 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<RenderFrameCount>().0, 0);
         assert_eq!(app.world().resource::<CameraUniform>().wormhole_radius, 0.0);
+    }
+
+    #[test]
+    fn multi_throat_changes_reset_accumulation_once_and_idle_frames_accumulate() {
+        use crate::bridge::{BridgeView, SimulationView};
+        type Edit = fn(&mut BridgeView);
+        let mut app = camera_sync_app();
+        app.init_resource::<BridgeView>();
+        app.world_mut().resource_mut::<BridgeView>().mode = SimulationView::MultiThroat;
+        let edits: [(&str, Edit); 6] = [
+            ("move", |v| v.throats.observer.advance(1.0)),
+            ("turn", |v| v.throats.observer.turn_around()),
+            ("orbit", |v| v.throats.observer.orbit(0.1, 0.0)),
+            ("outcomes", |v| v.throats.outcomes = true),
+            ("geometry", |v| {
+                crate::throats::apply(&mut v.throats, crate::throats::ThroatAction::Preset)
+            }),
+            ("dust", |v| v.matter_time += 1.0),
+        ];
+        for (name, edit) in edits {
+            for _ in 0..3 {
+                app.update();
+            }
+            assert!(
+                app.world().resource::<RenderFrameCount>().0 > 0,
+                "{name}: idle"
+            );
+            edit(&mut app.world_mut().resource_mut::<BridgeView>());
+            app.update();
+            assert_eq!(app.world().resource::<RenderFrameCount>().0, 0, "{name}");
+            // The first still frame after a reset also starts from 0, then it accumulates.
+            app.update();
+            app.update();
+            assert!(
+                app.world().resource::<RenderFrameCount>().0 > 0,
+                "{name}: once"
+            );
+        }
+        // The kernel reads n from `pos` and the observer's frame.
+        let uniform = app.world().resource::<CameraUniform>().clone();
+        let observer = app.world().resource::<BridgeView>().throats.observer;
+        assert_eq!(uniform.pos, observer.normal.as_vec3());
+        assert_eq!(uniform.forward, observer.forward.as_vec3());
+        assert_eq!(uniform.wormhole_radius, 0.0);
     }
 
     #[test]
