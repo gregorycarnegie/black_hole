@@ -47,6 +47,7 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | L / Tab / Y / U / A / S / O / J / K / N / M / T / V | Network: next scene / select next pair / twist it by -15° / +15° / its spin -0.05 / +0.05 / its spin axis x → y → z / its collar length shorter / longer / its throat radius smaller / larger / turn around / ray-outcome view |
 | Up / Down, scroll, right drag | Network: walk through the mouths and collars / look around |
 | Left click | Network: select the pair of the mouth under the cursor |
+| G / B, 1–9 | Network: move the selected pair's mouth in this region 1 unit along the view / back; put the camera in region 0–8 |
 | `[` / `]`       | Decrease / increase FOV                        |
 | `-` / `=`       | Decrease / increase render scale (25 – 100 %)  |
 | Q / E           | Decrease / increase Kerr spin, or selected binary-hole spin magnitude (±0.05) |
@@ -57,7 +58,7 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | N               | Toggle binary black holes                      |
 | G               | Toggle Newtonian n-body motion (moves the debug bodies; light bending is always on) |
 | O               | Toggle debug bodies                            |
-| B               | Cycle HDR skybox                               |
+| B               | Cycle HDR skybox (in the network view B moves a mouth; gamepad A still cycles) |
 | `,` / `.`       | Decrease / increase max geodesic iterations    |
 | H               | Toggle iteration-count heatmap                 |
 | K               | Cycle the orbiting-body swarm: off, 256, 1024, 4096 bodies |

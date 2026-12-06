@@ -247,6 +247,55 @@ impl NetworkView {
         }
     }
 
+    /// Move the selected pair's mouth in the camera's region by `distance` along the
+    /// view (the nearer one if both ends are here), refused like the other edits when
+    /// balls would overlap or swallow the camera.
+    pub fn move_mouth(&mut self, distance: f64) {
+        let o = self.observer;
+        if o.region >= COLLAR as usize {
+            self.notice = Some("move mouths from a flat region, not inside a collar".to_owned());
+            return;
+        }
+        let Some(pair) = self.net.scene.pairs.get(self.selected) else {
+            self.notice = Some("this scene has no mouths".to_owned());
+            return;
+        };
+        let here = (0..2)
+            .filter(|&e| pair.ends[e].region == o.region)
+            .min_by(|&a, &b| {
+                let d = |e: usize| DVec3::from_array(pair.ends[e].center).distance(o.position);
+                d(a).total_cmp(&d(b))
+            });
+        let Some(end) = here else {
+            self.notice = Some(format!("pair {} has no mouth in region {}", self.selected, o.region));
+            return;
+        };
+        let shift = o.forward * distance;
+        self.edit(|pair| {
+            let c = &mut pair.ends[end].center;
+            *c = (DVec3::from_array(*c) + shift).to_array();
+        });
+    }
+
+    /// Put the camera in `region` at the scene's starting position and view, if that is
+    /// outside every mouth there.
+    pub fn enter_region(&mut self, region: usize) {
+        let regions = self.net.scene.regions;
+        if region >= regions {
+            self.notice = Some(format!("this scene has {regions} regions"));
+            return;
+        }
+        let mut o = Observer::start(&self.net);
+        o.region = region;
+        match self.net.check_camera(region, o.position.to_array()) {
+            Ok(()) => {
+                self.observer = o;
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(format!("region {region}: {error}")),
+        }
+    }
+
     pub fn walk(&mut self, distance: f64) {
         self.notice = (!self.observer.walk(&self.net, distance))
             .then(|| "blocked: too many crossings in one step".to_owned());
@@ -317,7 +366,7 @@ impl NetworkView {
         format!(
             "{title}: {} | {at}{selected}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, 1-9: go to region 0-8, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
              Right-drag: look, scroll/Up/Down: walk through the mouths. Regions 0/1 show the two skies; later regions reuse them tinted.",
             scene.name,
             self.notice
@@ -338,6 +387,8 @@ pub enum NetworkAction {
     Axis,
     Turn,
     Outcomes,
+    Move(f64),
+    Region(usize),
 }
 
 pub fn apply(view: &mut NetworkView, action: NetworkAction) {
@@ -355,12 +406,16 @@ pub fn apply(view: &mut NetworkView, action: NetworkAction) {
         NetworkAction::Axis => view.axis(),
         NetworkAction::Turn => view.observer.forward = -view.observer.forward,
         NetworkAction::Outcomes => view.outcomes = !view.outcomes,
+        NetworkAction::Move(distance) => view.move_mouth(distance),
+        NetworkAction::Region(region) => view.enter_region(region),
     }
 }
 
 const LOOK_SPEED: f64 = 0.005;
 const GAMEPAD_TURN_SPEED: f64 = 1.8;
 const WALK_SPEED: f64 = 4.0;
+/// How far `G`/`B` move a mouth.
+const MOVE_STEP: f64 = 1.0;
 /// Largest cursor travel, in logical pixels, between press and release of a click.
 const CLICK_SLOP: f64 = 4.0;
 const TWIST: f64 = std::f64::consts::PI / 12.0;
@@ -452,9 +507,29 @@ pub fn update_network_controls(
         (KeyCode::KeyS, NetworkAction::Spin(SPIN_STEP)),
         (KeyCode::KeyT, NetworkAction::Turn),
         (KeyCode::KeyV, NetworkAction::Outcomes),
+        (KeyCode::KeyG, NetworkAction::Move(MOVE_STEP)),
+        (KeyCode::KeyB, NetworkAction::Move(-MOVE_STEP)),
     ] {
         if keys.just_pressed(key) {
             apply(network, action);
+        }
+    }
+    for (region, key) in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if keys.just_pressed(key) {
+            apply(network, NetworkAction::Region(region));
         }
     }
     let delta = motion.delta.as_dvec2() * LOOK_SPEED;
@@ -669,6 +744,34 @@ mod tests {
         view.walk(8.5);
         view.pick(view.observer.forward);
         assert!(view.notice.as_ref().is_some_and(|n| n.contains("collar")));
+    }
+
+    #[test]
+    fn mouths_move_along_the_view_and_regions_can_be_entered() {
+        let named = |name: &str| scenes().iter().position(|s| s.name == name).unwrap();
+        // Three ends: region 0 has pair 0's mouth at x = -5 and pair 1's at x = 5, a = 2.
+        let mut view = NetworkView::new(named("Three ends"));
+        view.observer.forward = DVec3::X;
+        view.observer.up = DVec3::Y;
+        let center = |view: &NetworkView, pair: usize| view.net.scene.pairs[pair].ends[0].center;
+        apply(&mut view, NetworkAction::Move(MOVE_STEP));
+        assert_eq!((center(&view, 0), view.notice.as_ref()), ([-4.0, 0.0, 0.0], None));
+        // Five more units (to x = 1) would overlap pair 1's ball: refused, scene kept.
+        view.move_mouth(5.0);
+        assert_eq!(center(&view, 0), [-4.0, 0.0, 0.0]);
+        assert!(view.notice.is_some());
+        apply(&mut view, NetworkAction::Move(-MOVE_STEP));
+        assert_eq!(center(&view, 0), [-5.0, 0.0, 0.0]);
+        // Region 1 holds only pair 0's other end; pair 1 has no mouth there.
+        apply(&mut view, NetworkAction::Region(1));
+        assert_eq!((view.observer.region, view.notice.as_ref()), (1, None));
+        apply(&mut view, NetworkAction::NextPair);
+        apply(&mut view, NetworkAction::Move(MOVE_STEP));
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("no mouth in region 1")));
+        apply(&mut view, NetworkAction::Region(3));
+        assert_eq!(view.observer.region, 1);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("3 regions")));
+        assert!(orthonormal(&view.observer));
     }
 
     #[test]

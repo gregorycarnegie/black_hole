@@ -813,17 +813,20 @@ fn load_skyboxes(
     });
 }
 
-/// Press B to cycle through the loaded HDR skyboxes.
+/// Press B to cycle through the loaded HDR skyboxes; in the network view B moves a
+/// mouth instead, and only the gamepad's A cycles them.
 fn cycle_skybox(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
+    view: Option<Res<crate::bridge::BridgeView>>,
     mut set: ResMut<SkyboxSet>,
     mut active: ResMut<SkyboxImage>,
     mut cam: ResMut<OrbitalCamera>,
 ) {
     let gamepad_pressed_a =
         active_gamepad(&gamepads).is_some_and(|gamepad| gamepad.just_pressed(GamepadButton::South));
-    if keys.just_pressed(KeyCode::KeyB) || gamepad_pressed_a {
+    let network = view.is_some_and(|v| v.mode == crate::bridge::SimulationView::MouthNetwork);
+    if (keys.just_pressed(KeyCode::KeyB) && !network) || gamepad_pressed_a {
         set.current = (set.current + 1) % set.handles.len();
         active.0 = set.handles[set.current].clone();
         cam.is_moving = true; // reset TAA history
