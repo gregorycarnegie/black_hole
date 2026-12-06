@@ -12,7 +12,61 @@ rev = "v4.35.0"
 
 [[lean_lib]]
 name = "BlackHole"
-extraDepTargets = ["horizonFixtures", "kernelFixtures", "branchingFixtures", "ellisFixtures", "ellisDustFixtures", "multiThroatFixtures", "multiThroatDustFixtures", "networkCrossingFixtures", "networkCollarFixtures"]
+
+# `include_str` files are invisible to Lake, so each module that reads one gets its own
+# library needing only those files. Lake mixes a library's `needs` into every module's
+# trace, so on `BlackHole` itself one edited fixture would rebuild the whole tree.
+# Lake resolves a module to the last library declaring it, so these follow `BlackHole`.
+
+[[lean_lib]]
+name = "BlackHoleNumericsFixture"
+roots = ["BlackHole.Numerics"]
+needs = ["horizonFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleKernelFixtureFixture"
+roots = ["BlackHole.KernelFixture"]
+needs = ["kernelFixtures", "branchingFixtures", "nagaRawFixtures", "nagaRawSpirvFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleCudaGeodesicFixture"
+roots = ["BlackHole.CudaGeodesic"]
+needs = ["cudaGeodesicFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleEllisFixture"
+roots = ["BlackHole.Ellis"]
+needs = ["ellisFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleEllisDustFixture"
+roots = ["BlackHole.EllisDust"]
+needs = ["ellisDustFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleMultiThroatFixture"
+roots = ["BlackHole.MultiThroat"]
+needs = ["multiThroatFixtures", "multiThroatDustFixtures"]
+
+[[lean_lib]]
+name = "BlackHoleNetworkFixtureFixture"
+roots = ["BlackHole.NetworkFixture"]
+needs = ["networkCrossingFixtures", "networkCollarFixtures"]
+
+[[input_file]]
+name = "nagaRawFixtures"
+path = "fixtures/naga-raw.sexp"
+text = true
+
+[[input_file]]
+name = "nagaRawSpirvFixtures"
+path = "fixtures/naga-raw-spirv.sexp"
+text = true
+
+[[input_file]]
+name = "cudaGeodesicFixtures"
+path = "fixtures/cuda-geodesic.sexp"
+text = true
 
 [[input_file]]
 name = "ellisDustFixtures"

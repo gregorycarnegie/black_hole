@@ -41,6 +41,14 @@ which `NagaFixture.checkParts_sound` combines into `check_sound`'s conclusion,
 and the thirteen `small` kernels are checked one at a time
 (`NagaFixtureSmall`, `NagaFixtureSmallSpirv`). Use the script for a cold build;
 building an aggregate directly can launch its expensive imports concurrently.
+Never run a bare `lake build` on a cold or invalidated tree: it builds as many
+modules at once as Lake chooses, whatever `LEAN_NUM_THREADS` says. To recheck
+one changed module, build just that one (`lake build BlackHole.NetworkFixture`).
+Each module that reads a fixture with `include_str` sits in its own small
+`lean_lib` in `lakefile.toml` that `needs` only its own files. Lake mixes a
+library's `needs` into the trace of every module in it, so a fixture listed on
+`BlackHole` itself would make any edit to it rebuild the whole tree. A new
+fixture gets an `[[input_file]]`, a library entry for its module and a CI path.
 It then builds the complete project, audits all project declarations' axiom dependencies and independently
 replays the compiled proofs (`--build` and `--replay` run the two phases
 separately; CI runs them as separate jobs). `KerrVacuumTime` used to close its
