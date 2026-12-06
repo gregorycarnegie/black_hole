@@ -18,7 +18,12 @@ impl Plugin for BridgePlugin {
             .add_systems(Startup, setup_controls)
             .add_systems(
                 Update,
-                (update_controls, crate::throats::update_throat_controls).in_set(BridgeInput),
+                (
+                    update_controls,
+                    crate::throats::update_throat_controls,
+                    crate::network_view::update_network_controls,
+                )
+                    .in_set(BridgeInput),
             )
             .add_systems(
                 Update,
@@ -46,6 +51,10 @@ pub struct BridgeView {
     pub matter_time: f64,
     matter_playing: bool,
     pub throats: crate::throats::ThroatView,
+    /// The rotating view's own geometry, spin and camera.
+    pub rotating: crate::throats::ThroatView,
+    /// The thin-shell network's scene and camera.
+    pub network: crate::network_view::NetworkView,
 }
 
 impl Default for BridgeView {
@@ -59,6 +68,35 @@ impl Default for BridgeView {
             matter_time: 0.0,
             matter_playing: true,
             throats: default(),
+            rotating: crate::throats::ThroatView {
+                preset: 3,
+                geometry: black_hole::wormhole::presets()[3]
+                    .profile
+                    .validate()
+                    .expect("the Ellis preset validates"),
+                spin: 0.15,
+                ..default()
+            },
+            network: default(),
+        }
+    }
+}
+
+impl BridgeView {
+    /// The signed-l throat view that drives the current mode, if any.
+    pub fn throat_view(&self) -> Option<&crate::throats::ThroatView> {
+        match self.mode {
+            SimulationView::MultiThroat => Some(&self.throats),
+            SimulationView::RotatingWormhole => Some(&self.rotating),
+            _ => None,
+        }
+    }
+
+    pub fn throat_view_mut(&mut self) -> Option<&mut crate::throats::ThroatView> {
+        match self.mode {
+            SimulationView::MultiThroat => Some(&mut self.throats),
+            SimulationView::RotatingWormhole => Some(&mut self.rotating),
+            _ => None,
         }
     }
 }
@@ -69,6 +107,10 @@ pub enum SimulationView {
     BlackHoles,
     Ellis,
     MultiThroat,
+    /// Prescribed rotating wormhole (vacuum only).
+    RotatingWormhole,
+    /// Multi-mouth thin-shell network of flat regions.
+    MouthNetwork,
     EinsteinRosen,
 }
 
@@ -174,7 +216,9 @@ fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAc
             view.mode = match view.mode {
                 SimulationView::BlackHoles => SimulationView::Ellis,
                 SimulationView::Ellis => SimulationView::MultiThroat,
-                SimulationView::MultiThroat => SimulationView::EinsteinRosen,
+                SimulationView::MultiThroat => SimulationView::RotatingWormhole,
+                SimulationView::RotatingWormhole => SimulationView::MouthNetwork,
+                SimulationView::MouthNetwork => SimulationView::EinsteinRosen,
                 SimulationView::EinsteinRosen => SimulationView::BlackHoles,
             };
             match view.mode {
@@ -182,8 +226,11 @@ fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAc
                     cam.radius = 12.0;
                     cam.min_radius = 0.05;
                 }
-                // Its own signed-l camera (`throats::Observer`) drives this view.
-                SimulationView::MultiThroat => {}
+                // Their own cameras (`throats::Observer`, `network_view::Observer`) drive
+                // these views.
+                SimulationView::MultiThroat
+                | SimulationView::RotatingWormhole
+                | SimulationView::MouthNetwork => {}
                 SimulationView::EinsteinRosen => {
                     cam.radius = 48.0;
                     cam.elevation = 1.1;
@@ -290,7 +337,9 @@ fn draw_bridge(
         let shown = match action {
             BridgeAction::Toggle => true,
             BridgeAction::ToggleMatter => view.mode.wormhole(),
-            BridgeAction::Play | BridgeAction::Reset => view.mode != SimulationView::BlackHoles,
+            BridgeAction::Play | BridgeAction::Reset => {
+                view.mode == SimulationView::EinsteinRosen || view.mode.wormhole()
+            }
             BridgeAction::Earlier | BridgeAction::Later => {
                 view.mode == SimulationView::EinsteinRosen
             }
@@ -325,6 +374,12 @@ fn draw_bridge(
                         pulse.center - 0.5 * view.matter_time
                     ))
                 }
+                SimulationView::RotatingWormhole => format!(
+                    "{}
+Drag: orbit, right-drag: look, scroll/Up/Down: move",
+                    view.rotating.rotating_status()
+                ),
+                SimulationView::MouthNetwork => view.network.status(),
                 _ => "Black holes".into(),
             };
         }
@@ -617,14 +672,33 @@ mod tests {
             "the outcome view replaces the skies"
         );
         app.world_mut().resource_mut::<BridgeView>().matter_enabled = true;
-        app.world_mut()
-            .resource_scope(|world, mut view: Mut<BridgeView>| {
-                apply_action(
-                    &mut view,
-                    &mut world.resource_mut::<OrbitalCamera>(),
-                    BridgeAction::Toggle,
+        // On through the rotating view and the network view, which must render and
+        // accumulate, to the Einstein–Rosen diagram.
+        for mode in [
+            SimulationView::RotatingWormhole,
+            SimulationView::MouthNetwork,
+            SimulationView::EinsteinRosen,
+        ] {
+            app.world_mut()
+                .resource_scope(|world, mut view: Mut<BridgeView>| {
+                    apply_action(
+                        &mut view,
+                        &mut world.resource_mut::<OrbitalCamera>(),
+                        BridgeAction::Toggle,
+                    );
+                });
+            assert_eq!(app.world().resource::<BridgeView>().mode, mode);
+            if mode == SimulationView::MouthNetwork {
+                for _ in 0..20 {
+                    app.update();
+                }
+                assert!(
+                    app.world().resource::<crate::compute::RenderFrameCount>().0 > 0,
+                    "a still network scene accumulates"
                 );
-            });
+                save_scene(&app, "target/network-single-pair.png");
+            }
+        }
         // Exercise the actual input system through widget presses, just as the UI does.
         let button = app
             .world_mut()
@@ -712,6 +786,25 @@ mod tests {
         assert_eq!(view.mode, SimulationView::MultiThroat);
         assert!(cam.is_moving);
         apply_action(&mut view, &mut cam, BridgeAction::Toggle);
+        assert_eq!(view.mode, SimulationView::RotatingWormhole);
+        // Vacuum only: the dust actions do nothing here.
+        let matter = (view.matter_enabled, view.matter_playing, view.matter_time);
+        for action in [
+            BridgeAction::ToggleMatter,
+            BridgeAction::Play,
+            BridgeAction::Reset,
+        ] {
+            apply_action(&mut view, &mut cam, action);
+        }
+        assert_eq!(
+            (view.matter_enabled, view.matter_playing, view.matter_time),
+            matter
+        );
+        assert_eq!(view.throat_view().map(|t| t.spin), Some(0.15));
+        apply_action(&mut view, &mut cam, BridgeAction::Toggle);
+        assert_eq!(view.mode, SimulationView::MouthNetwork);
+        assert!(view.throat_view().is_none());
+        apply_action(&mut view, &mut cam, BridgeAction::Toggle);
         assert_eq!(view.mode, SimulationView::EinsteinRosen);
         assert_eq!(cam.radius, 48.0);
         apply_action(&mut view, &mut cam, BridgeAction::Toggle);
@@ -726,7 +819,7 @@ mod tests {
         let mut cam = OrbitalCamera::default();
         apply_action(&mut view, &mut cam, BridgeAction::Later);
         assert_eq!(view.time, 0.0);
-        for _ in 0..3 {
+        for _ in 0..5 {
             apply_action(&mut view, &mut cam, BridgeAction::Toggle);
         }
         assert_eq!(view.mode, SimulationView::EinsteinRosen);

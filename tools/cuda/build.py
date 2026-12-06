@@ -15,6 +15,8 @@ SOURCE_FILES = [
     ROOT / "tools" / "cuda" / "kernels.rs",
     ROOT / "src" / "ellis.rs",
     ROOT / "src" / "wormhole" / "shared.rs",
+    ROOT / "src" / "wormhole" / "rotating" / "shared.rs",
+    ROOT / "src" / "wormhole" / "network" / "shared.rs",
     OXIDE_DIR / "Cargo.toml",
     OXIDE_DIR / "Cargo.lock",
     OXIDE_DIR / "rust-toolchain.toml",

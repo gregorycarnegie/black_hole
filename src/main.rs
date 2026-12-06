@@ -8,6 +8,7 @@ mod camera;
 mod compute;
 mod controller;
 mod grid;
+mod network_view;
 mod simulation;
 mod swarm;
 mod throats;
@@ -38,6 +39,16 @@ fn main() {
     };
     if profiling {
         window.present_mode = bevy::window::PresentMode::AutoNoVsync;
+        // `--profile-size 960x540` sets the timed image size (default 800x600).
+        let args: Vec<_> = std::env::args().collect();
+        if let Some(size) = args.iter().position(|a| a == "--profile-size").map(|i| {
+            let size = args.get(i + 1).and_then(|s| s.split_once('x'));
+            let parse = |s: &str| s.parse::<u32>().ok().filter(|&n| n > 0);
+            size.and_then(|(w, h)| Some((parse(w)?, parse(h)?)))
+                .expect("--profile-size takes WIDTHxHEIGHT, such as 960x540")
+        }) {
+            window.resolution = size.into();
+        }
         window.resolution = window.resolution.with_scale_factor_override(1.0);
         window.resizable = false;
     }

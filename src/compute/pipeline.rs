@@ -105,6 +105,12 @@ pub struct GeodesicPipeline {
     /// Multi-throat geometry descriptor, uploaded only when it changes.
     geometry_buf: CudaSlice<u8>,
     last_geometry: Option<Vec<u8>>,
+    /// The rotating view's `Spinning` descriptor, uploaded when j != 0.
+    spinning_buf: CudaSlice<u8>,
+    last_spinning: Option<Vec<u8>>,
+    /// The thin-shell network's descriptor, uploaded when it changes.
+    network_buf: CudaSlice<u8>,
+    last_network: Option<Vec<u8>>,
     /// Costliest-tiles-first order for the single-hole kernels (checklist P1.5).
     tile_order: Option<TileOrder>,
     swarm: SwarmDevice,
@@ -283,6 +289,12 @@ pub fn init_geodesic_pipeline(mut commands: Commands) {
         last_disk: None,
         geometry_buf: cuda.alloc_zeros::<u8>(size_of::<black_hole::wormhole::shared::Geometry>()),
         last_geometry: None,
+        spinning_buf: cuda
+            .alloc_zeros::<u8>(size_of::<black_hole::wormhole::rotating::shared::Spinning>()),
+        last_spinning: None,
+        network_buf: cuda
+            .alloc_zeros::<u8>(size_of::<black_hole::wormhole::network::shared::Network>()),
+        last_network: None,
         tile_order: None,
         swarm: SwarmDevice::new(),
         // Started on demand: OptiX reserves a 512 MB queue.
@@ -401,15 +413,32 @@ pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets
         pipeline.last_disk = Some(gpu_disk);
     }
 
-    if let Some(view) = sources
-        .view
-        .as_ref()
-        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
-    {
-        let bytes = bytemuck::bytes_of(&view.throats.geometry.gpu);
+    if let Some(throats) = sources.view.as_ref().and_then(|view| view.throat_view()) {
+        // The static descriptor also serves the rotating view at j = 0.
+        let bytes = bytemuck::bytes_of(&throats.geometry.gpu);
         if pipeline.last_geometry.as_deref() != Some(bytes) {
             cuda.memcpy_htod(bytes, &mut pipeline.geometry_buf);
             pipeline.last_geometry = Some(bytes.to_vec());
+        }
+        if throats.spin != 0.0 {
+            let spinning = throats.rotating().gpu;
+            let bytes = bytemuck::bytes_of(&spinning);
+            if pipeline.last_spinning.as_deref() != Some(bytes) {
+                cuda.memcpy_htod(bytes, &mut pipeline.spinning_buf);
+                pipeline.last_spinning = Some(bytes.to_vec());
+            }
+        }
+    }
+
+    if let Some(view) = sources
+        .view
+        .as_ref()
+        .filter(|view| view.mode == crate::bridge::SimulationView::MouthNetwork)
+    {
+        let bytes = bytemuck::bytes_of(&view.network.net.gpu);
+        if pipeline.last_network.as_deref() != Some(bytes) {
+            cuda.memcpy_htod(bytes, &mut pipeline.network_buf);
+            pipeline.last_network = Some(bytes.to_vec());
         }
     }
 
@@ -547,6 +576,324 @@ fn wormhole_image_selects_the_proved_critical_impact_sky() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a CUDA GPU; checks the rotating image kernel against host traces"]
+fn rotating_image_selects_skies_and_directions_like_the_host() {
+    use black_hole::wormhole::{Profile, rotating::Rotating, shared as statics};
+    let cuda = shared_cuda();
+    // Labelled skies as in the multi-throat test: each channel is the sign of one
+    // component of the sky direction; near end + → 4, − → 0.25, far end + → 4, − → 0.
+    let (sky_w, sky_h) = (64_u32, 32_u32);
+    let level = |positive: bool, far: bool| match (positive, far) {
+        (true, _) => 4.0_f32,
+        (false, false) => 0.25,
+        (false, true) => 0.0,
+    };
+    let sky = |far: bool| -> Vec<[f32; 4]> {
+        (0..sky_h)
+            .flat_map(|j| {
+                (0..sky_w).map(move |i| {
+                    let phi = ((i as f32 + 0.5) / sky_w as f32 - 0.5) * std::f32::consts::TAU;
+                    let theta = (j as f32 + 0.5) / sky_h as f32 * std::f32::consts::PI;
+                    let d = [
+                        theta.sin() * phi.cos(),
+                        theta.cos(),
+                        theta.sin() * phi.sin(),
+                    ];
+                    [
+                        level(d[0] > 0.0, far),
+                        level(d[1] > 0.0, far),
+                        level(d[2] > 0.0, far),
+                        1.0,
+                    ]
+                })
+            })
+            .collect()
+    };
+    let (near, far) = (cuda.clone_htod(&sky(false)), cuda.clone_htod(&sky(true)));
+    let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    // Bilinear blending reaches half a texel (0.049 rad) past an octant edge.
+    let margin = 0.08_f32.sin();
+    let (width, height) = (96_u32, 72_u32);
+    let normal = Vec3::new(0.6, 0.48, 0.64);
+    let along = normal.cross(Vec3::Y).normalize();
+    let (mut checked, mut trapped, mut both_ends, mut mismatched) = (0, 0, [0, 0], 0);
+    for (profile, j) in [
+        (Profile::rational(4.0, 4.0, 0.0), 0.45),
+        (Profile::rational(4.0, 4.0, 4.0), -0.3),
+    ] {
+        let g = Rotating::new(profile.validate().unwrap(), j).unwrap();
+        let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+        for (l, forward, outcomes) in [
+            (12.0_f32, -normal, 0_u32),
+            (12.0, -normal, 2),
+            (0.0, along, 0),
+            (-6.0, normal, 0),
+            (2.0, along, 2),
+        ] {
+            let right = forward.cross(Vec3::Y).normalize();
+            let up = right.cross(forward);
+            let camera = GpuCameraUniform {
+                pos: normal.into(),
+                right: right.into(),
+                up: up.into(),
+                forward: forward.into(),
+                aspect: 4.0 / 3.0,
+                tan_half_fov: (60.0_f32.to_radians() * 0.5).tan(),
+                max_iter: 100_000,
+                ..GpuCameraUniform::zeroed()
+            };
+            let cam = cuda.clone_htod(bytemuck::bytes_of(&camera));
+            let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+            let mut launch = cuda.stream.launch_builder(&cuda.rotating_wormhole);
+            launch.arg(&mut output);
+            launch.arg(&cam);
+            launch.arg(&geometry);
+            launch.arg(&near);
+            launch.arg(&far);
+            launch.arg(&width);
+            launch.arg(&height);
+            for _ in 0..2 {
+                launch.arg(&sky_w);
+                launch.arg(&sky_h);
+            }
+            launch.arg(&l);
+            launch.arg(&outcomes);
+            unsafe {
+                launch
+                    .launch(block_launch_config(width, height, (16, 16)))
+                    .unwrap();
+            }
+            let image = cuda.clone_dtoh(&output);
+            for y in 0..height {
+                for x in 0..width {
+                    let c = &image[((y * width + x) * 4) as usize..][..3];
+                    let u = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0)
+                        * camera.aspect
+                        * camera.tan_half_fov;
+                    let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * camera.tan_half_fov;
+                    let sight = (u * right - v * up + forward).normalize();
+                    let (trace, ray, tangent) =
+                        g.trace(l, normal.into(), sight.into(), camera.max_iter);
+                    let close = |rgb: [f32; 3]| (0..3).all(|i| (c[i] - rgb[i]).abs() < 2e-3);
+                    let expected = match trace.status {
+                        _ if outcomes != 0 => {
+                            // The legend, dimmed by turning points, as `outcome_color`.
+                            let base = match trace.status {
+                                statics::ESCAPED_POSITIVE => [0.2, 0.45, 1.0],
+                                statics::ESCAPED_NEGATIVE => [1.0, 0.55, 0.1],
+                                statics::TRAPPED => [0.1, 0.85, 0.3],
+                                statics::UNRESOLVED_CRITICAL => [1.0, 0.0, 1.0],
+                                statics::UNRESOLVED_BUDGET => [0.9, 0.1, 0.1],
+                                _ => [1.0, 1.0, 0.0],
+                            };
+                            Some(base.map(|x: f32| x / (1.0 + 0.5 * trace.turns as f32)))
+                        }
+                        statics::ESCAPED_POSITIVE | statics::ESCAPED_NEGATIVE => {
+                            let far_end = trace.status == statics::ESCAPED_NEGATIVE;
+                            both_ends[usize::from(far_end)] += 1;
+                            let d = g.direction(&trace, ray, normal.into(), tangent);
+                            // Skip directions within the blend margin of an octant edge.
+                            (d.iter().all(|x| x.abs() > margin))
+                                .then(|| d.map(|x| aces(level(x > 0.0, far_end))))
+                        }
+                        statics::TRAPPED => {
+                            trapped += 1;
+                            Some([0.0; 3])
+                        }
+                        _ => Some([1.0, 0.0, 1.0]),
+                    };
+                    let Some(expected) = expected else { continue };
+                    checked += 1;
+                    if !close(expected) {
+                        mismatched += 1;
+                        assert!(
+                            mismatched <= 4,
+                            "j={j} l={l} pixel ({x}, {y}): {c:?} vs {expected:?} (status {})",
+                            trace.status
+                        );
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{checked} pixels checked, {trapped} trapped, ends {both_ends:?}, {mismatched} mismatched"
+    );
+    assert!(trapped > 0 && both_ends[0] > 0 && both_ends[1] > 0);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a CUDA GPU; checks the network image kernel against host traces"]
+fn network_image_selects_region_skies_like_the_host() {
+    use black_hole::wormhole::network::{scenes, shared as net};
+    let cuda = shared_cuda();
+    // Labelled skies as in the rotating test: near + → 4, − → 0.25; far + → 4, − → 0.
+    let (sky_w, sky_h) = (64_u32, 32_u32);
+    let level = |positive: bool, far: bool| match (positive, far) {
+        (true, _) => 4.0_f32,
+        (false, false) => 0.25,
+        (false, true) => 0.0,
+    };
+    let sky = |far: bool| -> Vec<[f32; 4]> {
+        (0..sky_h)
+            .flat_map(|j| {
+                (0..sky_w).map(move |i| {
+                    let phi = ((i as f32 + 0.5) / sky_w as f32 - 0.5) * std::f32::consts::TAU;
+                    let theta = (j as f32 + 0.5) / sky_h as f32 * std::f32::consts::PI;
+                    let d = [
+                        theta.sin() * phi.cos(),
+                        theta.cos(),
+                        theta.sin() * phi.sin(),
+                    ];
+                    [
+                        level(d[0] > 0.0, far),
+                        level(d[1] > 0.0, far),
+                        level(d[2] > 0.0, far),
+                        1.0,
+                    ]
+                })
+            })
+            .collect()
+    };
+    let (near, far) = (cuda.clone_htod(&sky(false)), cuda.clone_htod(&sky(true)));
+    let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    // `region_tint` in the kernel.
+    let tint = |region: u32| match region {
+        0 => [0.2, 0.45, 1.0],
+        1 => [1.0, 0.55, 0.1],
+        2 => [0.1, 0.85, 0.3],
+        3 => [0.75, 0.35, 1.0],
+        4 => [0.1, 0.9, 0.9],
+        5 => [1.0, 0.85, 0.2],
+        6 => [1.0, 0.4, 0.6],
+        _ => [0.6, 0.6, 0.6],
+    };
+    let margin = 0.08_f32.sin();
+    let (width, height) = (96_u32, 72_u32);
+    let (mut checked, mut crossed, mut regions, mut mismatched) = (0, 0, [0; 3], 0);
+    // (scene, flags): the single pair and three ends with skies, the cycle's outcomes.
+    // Then the smooth and rotating collars and the three collar ends, with skies and outcomes.
+    for (index, flags) in [
+        (0, 0_u32),
+        (1, 0),
+        (1, 2),
+        (3, 2),
+        (6, 0),
+        (8, 2),
+        (9, 0),
+        (10, 2),
+    ] {
+        let scene = &scenes()[index];
+        let g = scene.validate().unwrap();
+        let network = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+        let forward = Vec3::from_array(scene.start.forward.map(|v| v as f32)).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let pos = Vec3::from_array(scene.start.position.map(|v| v as f32));
+        let region = scene.start.region as u32;
+        let camera = GpuCameraUniform {
+            pos: pos.into(),
+            right: right.into(),
+            up: up.into(),
+            forward: forward.into(),
+            aspect: 4.0 / 3.0,
+            tan_half_fov: (60.0_f32.to_radians() * 0.5).tan(),
+            ..GpuCameraUniform::zeroed()
+        };
+        let cam = cuda.clone_htod(bytemuck::bytes_of(&camera));
+        let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+        let mut launch = cuda.stream.launch_builder(&cuda.wormhole_network);
+        launch.arg(&mut output);
+        launch.arg(&cam);
+        launch.arg(&network);
+        launch.arg(&near);
+        launch.arg(&far);
+        launch.arg(&width);
+        launch.arg(&height);
+        for _ in 0..2 {
+            launch.arg(&sky_w);
+            launch.arg(&sky_h);
+        }
+        launch.arg(&region);
+        launch.arg(&0.0_f32);
+        launch.arg(&flags);
+        unsafe {
+            launch
+                .launch(block_launch_config(width, height, (16, 16)))
+                .unwrap();
+        }
+        let image = cuda.clone_dtoh(&output);
+        for y in 0..height {
+            for x in 0..width {
+                let c = &image[((y * width + x) * 4) as usize..][..3];
+                let u = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0)
+                    * camera.aspect
+                    * camera.tan_half_fov;
+                let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * camera.tan_half_fov;
+                let sight = (u * right - v * up + forward).normalize();
+                let t = g.gpu.trace(
+                    region,
+                    pos.into(),
+                    sight.into(),
+                    0.0,
+                    net::MAX_CROSSINGS,
+                    f32::INFINITY,
+                    f32::sqrt,
+                    f32::sin_cos,
+                );
+                let expected = match t.status {
+                    _ if flags & 2 != 0 => Some(match t.status {
+                        net::ESCAPED => {
+                            tint(t.region).map(|x| x / (1.0 + 0.5 * t.crossings as f32))
+                        }
+                        net::UNRESOLVED_EVENT => [1.0, 0.0, 1.0],
+                        net::UNRESOLVED_CROSSINGS => [0.9, 0.1, 0.1],
+                        net::UNRESOLVED_CRITICAL => [0.8, 0.3, 1.0],
+                        net::UNRESOLVED_BUDGET => [1.0, 0.25, 0.0],
+                        net::UNRESOLVED_NUMERICAL => [1.0, 1.0, 0.0],
+                        net::TRAPPED => [0.1, 0.85, 0.3],
+                        _ => [1.0; 3],
+                    }),
+                    net::ESCAPED => {
+                        crossed += usize::from(t.crossings > 0);
+                        regions[(t.region as usize).min(2)] += 1;
+                        let far = t.region % 2 == 1;
+                        let shade = if t.region < 2 {
+                            [1.0; 3]
+                        } else {
+                            tint(t.region).map(|x| 0.5 * (x + 1.0))
+                        };
+                        let d = t.direction;
+                        (d.iter().all(|x| x.abs() > margin))
+                            .then(|| [0, 1, 2].map(|i| aces(level(d[i] > 0.0, far) * shade[i])))
+                    }
+                    net::TRAPPED => Some([0.0; 3]),
+                    _ => Some([1.0, 0.0, 1.0]),
+                };
+                let Some(expected) = expected else { continue };
+                checked += 1;
+                if !(0..3).all(|i| (c[i] - expected[i]).abs() < 2e-3) {
+                    mismatched += 1;
+                    assert!(
+                        mismatched <= 4,
+                        "{} flags {flags} pixel ({x}, {y}): {c:?} vs {expected:?} (status {}, region {})",
+                        scene.name,
+                        t.status,
+                        t.region
+                    );
+                }
+            }
+        }
+    }
+    println!(
+        "{checked} pixels checked, {crossed} crossed, regions {regions:?}, {mismatched} mismatched"
+    );
+    assert!(crossed > 0 && regions.iter().all(|&n| n > 0));
 }
 
 #[cfg(test)]
@@ -885,6 +1232,150 @@ fn multi_throat_benchmark() {
     );
 }
 
+/// Advanced-wormhole spec §10, kernel only: `bh_rotating_wormhole` against
+/// `bh_multi_throat` on the same profile, and `bh_wormhole_network` on every scene from
+/// its start camera, at 960×540 and 1920×1080 rays, vacuum, 1×1 skies, 16×16 blocks.
+/// Median and p95 of 100 CUDA-event timings after 10 warm-ups. No upload, accumulation
+/// or window work is included, unlike `--profile-renderer`.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a CUDA GPU; run with --release -- --ignored --nocapture"]
+fn advanced_wormhole_kernel_benchmark() {
+    use black_hole::wormhole::{Profile, rotating::Rotating};
+    let cuda = shared_cuda();
+    let per_sm = cuda
+        .context
+        .attribute(
+            cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR,
+        )
+        .unwrap() as u32;
+    for (name, f) in [
+        ("bh_multi_throat", &cuda.multi_throat),
+        ("bh_rotating_wormhole", &cuda.rotating_wormhole),
+        ("bh_wormhole_network", &cuda.wormhole_network),
+    ] {
+        // Theoretical occupancy of the 16×16 blocks the renderer launches.
+        let blocks = f
+            .occupancy_max_active_blocks_per_multiprocessor(256, 0, None)
+            .unwrap();
+        println!(
+            "{name}: {} registers, {} local bytes per thread, {blocks} blocks of 256 per SM ({:.0}% occupancy)",
+            f.num_regs().unwrap(),
+            f.local_size_bytes().unwrap(),
+            100.0 * (blocks * 256) as f32 / per_sm as f32
+        );
+    }
+    let near = cuda.clone_htod(&[[4.0_f32, 0.0, 0.0, 1.0]]);
+    let far = cuda.clone_htod(&[[0.0_f32, 0.0, 4.0, 1.0]]);
+    let timing = Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT);
+    let camera = |pos: Vec3, forward: Vec3, aspect: f32| {
+        let right = forward.cross(Vec3::Y).normalize();
+        GpuCameraUniform {
+            pos: pos.into(),
+            right: right.into(),
+            up: right.cross(forward).into(),
+            forward: forward.into(),
+            aspect,
+            tan_half_fov: (60.0_f32.to_radians() * 0.5).tan(),
+            max_iter: 10_000,
+            ..GpuCameraUniform::zeroed()
+        }
+    };
+    let normal = Vec3::new(0.6, 0.48, 0.64);
+    let along = normal.cross(Vec3::Y).normalize();
+    for (width, height) in [(960_u32, 540_u32), (1920, 1080)] {
+        println!("{width}×{height} rays, median / p95 ms:");
+        let config = block_launch_config(width, height, (16, 16));
+        let aspect = width as f32 / height as f32;
+        let mut output = cuda.alloc_zeros::<f32>((width * height * 4) as usize);
+        let mut time = |launch: &mut dyn FnMut(&mut CudaSlice<f32>)| {
+            let mut t = Vec::new();
+            for round in 0..110 {
+                let start = cuda.stream.record_event(timing).unwrap();
+                launch(&mut output);
+                let end = cuda.stream.record_event(timing).unwrap();
+                end.synchronize().unwrap();
+                if round >= 10 {
+                    t.push(start.elapsed_ms(&end).unwrap());
+                }
+            }
+            t.sort_unstable_by(f32::total_cmp);
+            (t[t.len() / 2], t[t.len() * 95 / 100])
+        };
+        for (label, profile) in [
+            ("Ellis limit", Profile::rational(4.0, 4.0, 0.0)),
+            ("Double throat", Profile::rational(4.0, 4.0, 4.0)),
+        ] {
+            let still = cuda.clone_htod(bytemuck::bytes_of(&profile.validate().unwrap().gpu));
+            for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+                let cam = cuda.clone_htod(bytemuck::bytes_of(&camera(normal, forward, aspect)));
+                let (m, p) = time(&mut |output| {
+                    let mut launch = cuda.stream.launch_builder(&cuda.multi_throat);
+                    launch.arg(output);
+                    launch.arg(&cam);
+                    launch.arg(&still);
+                    launch.arg(&near);
+                    launch.arg(&far);
+                    launch.arg(&width);
+                    launch.arg(&height);
+                    for _ in 0..4 {
+                        launch.arg(&1_u32);
+                    }
+                    launch.arg(&l);
+                    launch.arg(&0.0_f32);
+                    launch.arg(&0_u32);
+                    unsafe { launch.launch(config).unwrap() };
+                });
+                let mut row = format!("  {label}, l = {l}: multi-throat {m:.3} / {p:.3}");
+                for j in [0.15, 0.45] {
+                    let g = Rotating::new(profile.validate().unwrap(), j).unwrap();
+                    let geometry = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+                    let (r, q) = time(&mut |output| {
+                        let mut launch = cuda.stream.launch_builder(&cuda.rotating_wormhole);
+                        launch.arg(output);
+                        launch.arg(&cam);
+                        launch.arg(&geometry);
+                        launch.arg(&near);
+                        launch.arg(&far);
+                        launch.arg(&width);
+                        launch.arg(&height);
+                        for _ in 0..4 {
+                            launch.arg(&1_u32);
+                        }
+                        launch.arg(&l);
+                        launch.arg(&0_u32);
+                        unsafe { launch.launch(config).unwrap() };
+                    });
+                    row += &format!(", j = {j} {r:.3} / {q:.3} ({:.2}×)", r / m);
+                }
+                println!("{row}");
+            }
+        }
+        for (name, g, region, pos, forward, s) in network_cameras(normal, along) {
+            let network = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+            let cam = cuda.clone_htod(bytemuck::bytes_of(&camera(pos, forward, aspect)));
+            let (m, p) = time(&mut |output| {
+                let mut launch = cuda.stream.launch_builder(&cuda.wormhole_network);
+                launch.arg(output);
+                launch.arg(&cam);
+                launch.arg(&network);
+                launch.arg(&near);
+                launch.arg(&far);
+                launch.arg(&width);
+                launch.arg(&height);
+                for _ in 0..4 {
+                    launch.arg(&1_u32);
+                }
+                launch.arg(&region);
+                launch.arg(&s);
+                launch.arg(&0_u32);
+                unsafe { launch.launch(config).unwrap() };
+            });
+            println!("  network, {name}: {m:.3} / {p:.3}");
+        }
+    }
+}
+
 /// Multi-throat spec, performance: per-ray step counts and outcome fractions behind the
 /// benchmark, from the same shared trace code run on the host for every fourth pixel
 /// of the benchmark's 960×540 rays. The legacy Ellis solver is the reference row.
@@ -980,6 +1471,184 @@ fn multi_throat_ray_statistics() {
     }
 }
 
+/// The network cameras of the advanced-wormhole benchmarks: every scene from its start,
+/// and each collar scene again from s = 0 inside its first collar, at unit n `normal`
+/// looking `along` the throat, where the critical rings are.
+#[cfg(test)]
+fn network_cameras(
+    normal: Vec3,
+    along: Vec3,
+) -> Vec<(
+    String,
+    black_hole::wormhole::network::Validated,
+    u32,
+    Vec3,
+    Vec3,
+    f32,
+)> {
+    use black_hole::wormhole::network::{scenes, shared::COLLAR};
+    let mut out = Vec::new();
+    for scene in scenes() {
+        let g = scene.validate().unwrap();
+        let pos = Vec3::from_array(scene.start.position.map(|v| v as f32));
+        let forward = Vec3::from_array(scene.start.forward.map(|v| v as f32)).normalize();
+        let region = scene.start.region as u32;
+        out.push((scene.name.to_string(), g.clone(), region, pos, forward, 0.0));
+        if scene.pairs.first().is_some_and(|pair| pair.length > 0.0) {
+            let name = format!("{}, inside the collar at s = 0", scene.name);
+            out.push((name, g, COLLAR, normal, along, 0.0));
+        }
+    }
+    out
+}
+
+/// Advanced-wormhole spec §10: the step, turn, crossing and outcome distributions behind
+/// `advanced_wormhole_kernel_benchmark`, from the shared trace code run on the host for
+/// every fourth pixel of its 960×540 cameras (the GPU runs the same code).
+#[cfg(test)]
+#[test]
+#[ignore = "host only but slow in debug builds; run with --release -- --ignored --nocapture"]
+fn advanced_wormhole_ray_statistics() {
+    use black_hole::wormhole::{Profile, network, rotating::Rotating, shared as statics};
+    let (width, height, stride) = (960_u32, 540_u32, 4);
+    let (aspect, tan) = (
+        width as f32 / height as f32,
+        (60.0_f32.to_radians() * 0.5).tan(),
+    );
+    let sights = |forward: Vec3| {
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let mut out = Vec::new();
+        for y in (0..height).step_by(stride) {
+            for x in (0..width).step_by(stride) {
+                let u = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * aspect * tan;
+                let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
+                out.push((u * right - v * up + forward).normalize());
+            }
+        }
+        out
+    };
+    let summary = |mut values: Vec<u32>| {
+        let mean = values.iter().map(|&s| f64::from(s)).sum::<f64>() / values.len() as f64;
+        values.sort_unstable();
+        let p95 = values[(values.len() * 95).div_ceil(100) - 1];
+        format!("mean {mean:.2} p95 {p95} max {}", values[values.len() - 1])
+    };
+    let shares = |statuses: &[u32], names: &[(u32, &str)]| {
+        let n = statuses.len() as f64;
+        names
+            .iter()
+            .map(|&(status, name)| {
+                let share = 100.0 * statuses.iter().filter(|&&s| s == status).count() as f64 / n;
+                format!("{name} {share:.2}%")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let normal = Vec3::new(0.6, 0.48, 0.64);
+    let along = normal.cross(Vec3::Y).normalize();
+    for (label, profile) in [
+        ("Ellis limit", Profile::rational(4.0, 4.0, 0.0)),
+        ("Double throat", Profile::rational(4.0, 4.0, 4.0)),
+    ] {
+        // `bh_multi_throat` on the same cameras, for the per-step comparison.
+        let still = profile.validate().unwrap();
+        for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+            let q = still.gpu.metric(l).0;
+            let (mut steps, mut statuses) = (Vec::new(), Vec::new());
+            for sight in sights(forward) {
+                let p = sight.dot(normal);
+                let b = q.sqrt() * (sight - p * normal).length();
+                let t = still.gpu.trace(l, p, b, 10_000, None);
+                steps.push(t.steps);
+                statuses.push(t.status);
+            }
+            println!(
+                "multi-throat {label}, l = {l}: steps {} | {}",
+                summary(steps),
+                shares(
+                    &statuses,
+                    &[
+                        (statics::ESCAPED_POSITIVE, "+end"),
+                        (statics::ESCAPED_NEGATIVE, "-end"),
+                        (statics::TRAPPED, "trapped"),
+                        (statics::UNRESOLVED_CRITICAL, "critical"),
+                    ]
+                )
+            );
+        }
+        for j in [0.15, 0.45] {
+            let g = Rotating::new(profile.validate().unwrap(), j).unwrap();
+            for (l, forward) in [(12.0_f32, -normal), (0.0, along)] {
+                let (mut steps, mut turns, mut statuses, mut null) =
+                    (Vec::new(), Vec::new(), Vec::new(), 0.0_f32);
+                for sight in sights(forward) {
+                    let (t, _, _) = g.trace(l, normal.into(), sight.into(), 10_000);
+                    steps.push(t.steps);
+                    turns.push(t.turns);
+                    statuses.push(t.status);
+                    null = null.max(t.null_error);
+                }
+                println!(
+                    "rotating {label}, j = {j}, l = {l}: steps {} | turns {} | {} | max null residual {null:.1e}",
+                    summary(steps),
+                    summary(turns),
+                    shares(
+                        &statuses,
+                        &[
+                            (statics::ESCAPED_POSITIVE, "+end"),
+                            (statics::ESCAPED_NEGATIVE, "-end"),
+                            (statics::TRAPPED, "trapped"),
+                            (statics::UNRESOLVED_CRITICAL, "critical"),
+                            (statics::UNRESOLVED_BUDGET, "budget"),
+                            (statics::UNRESOLVED_NUMERICAL, "numerical"),
+                        ]
+                    )
+                );
+            }
+        }
+    }
+    for (name, g, region, pos, forward, s) in network_cameras(normal, along) {
+        let pos = pos.to_array();
+        let (mut steps, mut crossings, mut statuses, mut null) =
+            (Vec::new(), Vec::new(), Vec::new(), 0.0_f32);
+        for sight in sights(forward) {
+            let t = g.gpu.trace(
+                region,
+                pos,
+                sight.into(),
+                s,
+                network::shared::MAX_CROSSINGS,
+                f32::INFINITY,
+                f32::sqrt,
+                f32::sin_cos,
+            );
+            steps.push(t.steps);
+            crossings.push(t.crossings);
+            statuses.push(t.status);
+            null = null.max(t.null_error);
+        }
+        use network::shared as net;
+        println!(
+            "network {name}: collar steps {} | crossings {} | {} | max null residual {null:.1e}",
+            summary(steps),
+            summary(crossings),
+            shares(
+                &statuses,
+                &[
+                    (net::ESCAPED, "escaped"),
+                    (net::TRAPPED, "trapped"),
+                    (net::UNRESOLVED_EVENT, "event"),
+                    (net::UNRESOLVED_CROSSINGS, "crossings"),
+                    (net::UNRESOLVED_CRITICAL, "critical"),
+                    (net::UNRESOLVED_BUDGET, "budget"),
+                    (net::UNRESOLVED_NUMERICAL, "numerical"),
+                ]
+            )
+        );
+    }
+}
+
 pub fn dispatch_geodesic(
     pipeline: Option<ResMut<GeodesicPipeline>>,
     camera: Option<Res<CameraUniform>>,
@@ -1002,7 +1671,15 @@ pub fn dispatch_geodesic(
 
     // An explicit mode tag picks the kernel; the camera's metric fields only feed it.
     let mode = view.as_ref().map(|view| view.mode).unwrap_or_default();
-    let wormhole = mode.wormhole();
+    // The rotating view at j = 0 is the static multi-throat geometry: same kernel.
+    let spin = view
+        .as_ref()
+        .and_then(|view| view.throat_view())
+        .map_or(0.0, |throats| throats.spin);
+    let rotating = mode == crate::bridge::SimulationView::RotatingWormhole && spin != 0.0;
+    let network = mode == crate::bridge::SimulationView::MouthNetwork;
+    let wormhole =
+        mode.wormhole() || mode == crate::bridge::SimulationView::RotatingWormhole || network;
     let single_source = pipeline
         .last_objects
         .as_ref()
@@ -1034,6 +1711,8 @@ pub fn dispatch_geodesic(
         ref swarm,
         ref mut tile_order,
         ref geometry_buf,
+        ref spinning_buf,
+        ref network_buf,
         width,
         height,
         sky_width,
@@ -1055,15 +1734,26 @@ pub fn dispatch_geodesic(
         } else {
             (skybox_buf, sky_width, sky_height)
         };
-        let multi_throat = mode == crate::bridge::SimulationView::MultiThroat;
-        let mut builder = cuda.stream.launch_builder(if multi_throat {
+        let multi_throat = !rotating
+            && view
+                .as_ref()
+                .is_some_and(|view| view.throat_view().is_some());
+        let mut builder = cuda.stream.launch_builder(if network {
+            &cuda.wormhole_network
+        } else if rotating {
+            &cuda.rotating_wormhole
+        } else if multi_throat {
             &cuda.multi_throat
         } else {
             &cuda.wormhole
         });
         builder.arg(geodesic_buf);
         builder.arg(camera_buf);
-        if multi_throat {
+        if network {
+            builder.arg(network_buf);
+        } else if rotating {
+            builder.arg(spinning_buf);
+        } else if multi_throat {
             builder.arg(geometry_buf);
         }
         builder.arg(skybox_buf);
@@ -1074,17 +1764,36 @@ pub fn dispatch_geodesic(
         builder.arg(&sky_height);
         builder.arg(&far_w);
         builder.arg(&far_h);
-        let (matter_time, matter_enabled) = view.as_ref().map_or((0.0_f32, 0_u32), |view| {
-            (view.matter_time as f32, u32::from(view.matter_enabled))
-        });
-        let camera_l = view
+        // The rotating view is vacuum only, so it never sends dust.
+        let (matter_time, matter_enabled) = view
             .as_ref()
-            .map_or(0.0, |view| view.throats.observer.l as f32);
-        let flags = matter_enabled
-            | view
-                .as_ref()
-                .map_or(0, |view| u32::from(view.throats.outcomes) << 1);
-        if multi_throat {
+            .filter(|view| view.mode.wormhole())
+            .map_or((0.0_f32, 0_u32), |view| {
+                (view.matter_time as f32, u32::from(view.matter_enabled))
+            });
+        let throats = view.as_ref().and_then(|view| view.throat_view());
+        let camera_l = throats.map_or(0.0, |throats| throats.observer.l as f32);
+        let outcomes = throats.map_or(0, |throats| u32::from(throats.outcomes) << 1);
+        let flags = matter_enabled | outcomes;
+        let (region, camera_s, network_flags) =
+            view.as_ref()
+                .filter(|_| network)
+                .map_or((0, 0.0_f32, 0), |view| {
+                    let n = &view.network;
+                    (
+                        n.observer.region as u32,
+                        n.observer.s as f32,
+                        u32::from(n.outcomes) << 1,
+                    )
+                });
+        if network {
+            builder.arg(&region);
+            builder.arg(&camera_s);
+            builder.arg(&network_flags);
+        } else if rotating {
+            builder.arg(&camera_l);
+            builder.arg(&outcomes);
+        } else if multi_throat {
             builder.arg(&camera_l);
             builder.arg(&matter_time);
             builder.arg(&flags);

@@ -7,6 +7,10 @@ public import BlackHole.EinsteinRosen
 public import BlackHole.Ellis
 public import BlackHole.EllisDust
 public import BlackHole.MultiThroat
+public import BlackHole.RotatingWormhole
+public import BlackHole.Network
+public import BlackHole.Collar
+public import BlackHole.NetworkFixture
 public import BlackHole.MetricInverse
 public import BlackHole.BinaryCurvature
 public import BlackHole.Calculus

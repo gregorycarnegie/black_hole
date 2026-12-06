@@ -412,9 +412,17 @@ fn halton(mut i: u32, base: u32) -> f32 {
 }
 
 type ThroatKey = (
+    crate::bridge::SimulationView,
     crate::throats::Observer,
     bool,
     black_hole::wormhole::Profile,
+    f64,
+);
+
+type NetworkKey = (
+    crate::network_view::Observer,
+    bool,
+    black_hole::wormhole::network::Scene,
 );
 
 fn sync_camera_uniform(
@@ -422,7 +430,7 @@ fn sync_camera_uniform(
     (objects, view): (Res<SimObjects>, Option<Res<crate::bridge::BridgeView>>),
     mut uniform: ResMut<CameraUniform>,
     (mut counter, mut last_matter): (ResMut<StillFrameCounter>, Local<Option<(bool, f64)>>),
-    mut last_throats: Local<Option<ThroatKey>>,
+    (mut last_throats, mut last_network): (Local<Option<ThroatKey>>, Local<Option<NetworkKey>>),
     (mut render_fc, mut parity): (ResMut<RenderFrameCount>, ResMut<FrameParity>),
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
@@ -441,26 +449,34 @@ fn sync_camera_uniform(
         });
     let matter_changed = *last_matter != matter;
     *last_matter = matter;
-    // Any change of the multi-throat camera, geometry or outcome view restarts history.
-    let throats = view
-        .as_ref()
-        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
-        .map(|view| {
+    // Any change of the multi-throat or rotating camera, geometry, spin or outcome view
+    // restarts history.
+    let throats = view.as_ref().and_then(|view| {
+        view.throat_view().map(|t| {
             (
-                view.throats.observer,
-                view.throats.outcomes,
-                view.throats.geometry.profile.clone(),
+                view.mode,
+                t.observer,
+                t.outcomes,
+                t.geometry.profile.clone(),
+                t.spin,
             )
-        });
-    let throats_changed = *last_throats != throats;
-    *last_throats = throats;
-    // The multi-throat kernel reads n (increasing l) from `pos`, with the observer's frame.
-    let (pos, right, up, forward) = match view
+        })
+    });
+    let network = view
         .as_ref()
-        .filter(|view| view.mode == crate::bridge::SimulationView::MultiThroat)
-    {
-        Some(view) => {
-            let o = view.throats.observer;
+        .filter(|view| view.mode == crate::bridge::SimulationView::MouthNetwork)
+        .map(|view| {
+            let n = &view.network;
+            (n.observer, n.outcomes, n.net.scene.clone())
+        });
+    let throats_changed = *last_throats != throats || *last_network != network;
+    *last_throats = throats;
+    *last_network = network;
+    // The multi-throat and rotating kernels read n (increasing l) from `pos`, with the
+    // observer's frame.
+    let (pos, right, up, forward) = match view.as_ref().and_then(|view| view.throat_view()) {
+        Some(throats) => {
+            let o = throats.observer;
             (
                 o.normal.as_vec3(),
                 o.right().as_vec3(),
@@ -468,7 +484,23 @@ fn sync_camera_uniform(
                 o.forward.as_vec3(),
             )
         }
-        None => (cam.position(), cam.right(), cam.up(), cam.forward()),
+        None => match view
+            .as_ref()
+            .filter(|view| view.mode == crate::bridge::SimulationView::MouthNetwork)
+        {
+            // The network kernel reads the camera's position in its region's chart, or
+            // inside a collar its unit n.
+            Some(view) => {
+                let o = view.network.observer;
+                (
+                    o.position.as_vec3(),
+                    o.right().as_vec3(),
+                    o.up.as_vec3(),
+                    o.forward.as_vec3(),
+                )
+            }
+            None => (cam.position(), cam.right(), cam.up(), cam.forward()),
+        },
     };
     let wormhole_radius =
         if view.is_some_and(|view| view.mode == crate::bridge::SimulationView::Ellis) {
@@ -959,6 +991,84 @@ mod tests {
         assert_eq!(uniform.pos, observer.normal.as_vec3());
         assert_eq!(uniform.forward, observer.forward.as_vec3());
         assert_eq!(uniform.wormhole_radius, 0.0);
+    }
+
+    #[test]
+    fn rotating_spin_changes_reset_accumulation() {
+        use crate::bridge::{BridgeView, SimulationView};
+        use crate::throats::{ThroatAction, apply};
+        let mut app = camera_sync_app();
+        app.init_resource::<BridgeView>();
+        app.world_mut().resource_mut::<BridgeView>().mode = SimulationView::RotatingWormhole;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<RenderFrameCount>().0 > 0);
+        let spin = app.world().resource::<BridgeView>().rotating.spin;
+        apply(
+            &mut app.world_mut().resource_mut::<BridgeView>().rotating,
+            ThroatAction::Spin(0.05),
+        );
+        assert_ne!(app.world().resource::<BridgeView>().rotating.spin, spin);
+        app.update();
+        assert_eq!(app.world().resource::<RenderFrameCount>().0, 0);
+    }
+
+    #[test]
+    fn network_changes_reset_accumulation_once_and_idle_frames_accumulate() {
+        use crate::bridge::{BridgeView, SimulationView};
+        use crate::network_view::{NetworkAction, NetworkView, apply};
+        type Edit = fn(&mut BridgeView);
+        let rotating = black_hole::wormhole::network::scenes()
+            .iter()
+            .position(|s| s.name == "Rotating collar")
+            .unwrap();
+        let mut app = camera_sync_app();
+        app.init_resource::<BridgeView>();
+        {
+            let mut view = app.world_mut().resource_mut::<BridgeView>();
+            view.mode = SimulationView::MouthNetwork;
+            view.network = NetworkView::new(rotating);
+        }
+        let edits: [(&str, Edit); 7] = [
+            ("walk", |v| v.network.walk(1.0)),
+            ("look", |v| v.network.observer.look(0.1, 0.0)),
+            ("turn", |v| apply(&mut v.network, NetworkAction::Turn)),
+            ("outcomes", |v| {
+                apply(&mut v.network, NetworkAction::Outcomes)
+            }),
+            ("twist", |v| {
+                apply(&mut v.network, NetworkAction::Twist(0.2))
+            }),
+            ("spin", |v| apply(&mut v.network, NetworkAction::Spin(0.05))),
+            ("scene", |v| apply(&mut v.network, NetworkAction::Scene)),
+        ];
+        for (name, edit) in edits {
+            for _ in 0..3 {
+                app.update();
+            }
+            assert!(
+                app.world().resource::<RenderFrameCount>().0 > 0,
+                "{name}: idle"
+            );
+            edit(&mut app.world_mut().resource_mut::<BridgeView>());
+            assert!(
+                app.world()
+                    .resource::<BridgeView>()
+                    .network
+                    .notice
+                    .is_none(),
+                "{name}: refused"
+            );
+            app.update();
+            assert_eq!(app.world().resource::<RenderFrameCount>().0, 0, "{name}");
+            app.update();
+            app.update();
+            assert!(
+                app.world().resource::<RenderFrameCount>().0 > 0,
+                "{name}: once"
+            );
+        }
     }
 
     #[test]

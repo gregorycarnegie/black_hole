@@ -36,13 +36,16 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 |-----------------|------------------------------------------------|
 | Left mouse drag | Orbit camera                                   |
 | Scroll wheel    | Zoom in/out                                    |
-| W               | Cycle black holes / ray-traced Ellis wormhole / multi-throat wormhole / Einstein–Rosen diagram |
+| W               | Cycle black holes / ray-traced Ellis wormhole / multi-throat wormhole / rotating wormhole / wormhole network / Einstein–Rosen diagram |
 | Left / Right    | In the Einstein–Rosen diagram: step Kruskal time by 0.05; pause |
 | Space / R       | In wormhole modes: play/pause / reset dust time or Einstein–Rosen v to 0 |
 | D               | Toggle the evolving test-dust emission in the Ellis and multi-throat wormholes |
 | L / Y / U       | Multi-throat: next preset / decrease / increase k = C/σ² |
 | J / T / V       | Multi-throat: jump to the next throat or equator / turn around / ray-outcome view |
-| Up / Down, right drag | Multi-throat: move along l through the throats / look around |
+| Up / Down, right drag | Multi-throat and rotating: move along l through the throats / look around |
+| A / S / C       | Rotating: decrease / increase j by 0.05 / next spin preset (the multi-throat keys also work there) |
+| L / Tab / Y / U / A / S / J / K / T / V | Network: next scene / select next pair / twist it by -15° / +15° / its spin -0.05 / +0.05 / its collar length shorter / longer / turn around / ray-outcome view |
+| Up / Down, scroll, right drag | Network: walk through the mouths and collars / look around |
 | `[` / `]`       | Decrease / increase FOV                        |
 | `-` / `=`       | Decrease / increase render scale (25 – 100 %)  |
 | Q / E           | Decrease / increase Kerr spin, or selected binary-hole spin magnitude (±0.05) |
@@ -123,7 +126,8 @@ Pass options after `--`, for example `cargo run --release -- --full-trace`.
 | `--band-legs` | Single thin disk only, experimental: also carries rays analytically inside that sphere until they reach the band around the disk. About half the steps, but no faster on the tested GPU. |
 | `--rk4-controller` | All scenes: uses the earlier step-doubling RK4 controller instead of the default Dormand–Prince 5(4) one. About twice as slow; kept for one release. |
 | `--profile-renderer` | Runs a fixed benchmark and writes per-ray diagnostics to `target/renderer-rays*.csv`, then exits. |
-| `--profile-view ellis` / `multi-throat` | With `--profile-renderer`: times end-to-end frames in that wormhole view instead (still, moving, with dust, with the diagnostic view), then exits. |
+| `--profile-view ellis` / `multi-throat` / `rotating` / `network` / `collar` / `rotating-collar` | With `--profile-renderer`: times end-to-end frames in that wormhole view instead (still, moving, with dust, with the diagnostic view), then exits. `collar` and `rotating-collar` are the network view on its smooth-collar and rotating-collar scenes. |
+| `--profile-size 960x540` | With `--profile-renderer`: the window size to time at (default 800x600). |
 | `--optix` | In an RTX build (below), starts with the RTX button on. |
 
 [`RENDERING_PERFORMANCE.md`](RENDERING_PERFORMANCE.md) has the measurements behind the experiments.
@@ -175,6 +179,10 @@ The ray-traced Ellis view uses the metric and camera-to-sky construction in [Jam
 The Ellis throat radius is fixed at 4 scene-length units. These are arbitrary length units for this massless metric, rather than a gravitational radius defined by its mass. A pressureless test-dust pulse flows through the throat with coordinate speed -0.5c. Its density is an exact time-dependent solution of the relativistic continuity equation. The renderer samples its optically thin emission at retarded time, including the fluid-frame Doppler factor. Space pauses/resumes the flow, R rewinds it, and D hides/shows the matter. Geometry remains prescribed: supporting exotic matter, gravitational backreaction, pressure, magnetic fields, and stability are not evolved. [Ellis equations, proof coverage, and numerical tests](verification/ellis.md) document the implementation.
 
 The multi-throat view uses Q(l) = l² + a² + Σ Cσ²/(σ² + (l − d)²) in place of l² + a². The default (a = σ = 4, C = 4σ²) has two throats at l = ±4 and an equator at l = 0, where light can be trapped. The camera can travel through either throat into the cavity. `L` cycles presets with one to five throats, and the panel lists the validated throats. Every geometry is checked on the host before it is used. Edits that would make an unresolved geometry are refused. The renderer predicts each ray's end from the allowed set Q ≥ b² and integrates only to confirm it. `V` colours rays by outcome. [Multi-throat equations, proofs, and tests](verification/multi-throat.md) document the implementation.
+
+The rotating view adds prescribed frame dragging ω(l) = 2J/Q^(3/2), J = j a², to the same Q(l). It starts on the Ellis profile with j = 0.15, and |j| ≤ 0.45 keeps it free of ergoregions. The camera is the local zero-angular-momentum observer. The view is vacuum only. The metric is Teo-inspired and prescribed: it is not a solution for any matter model, and j is not a Kerr spin. [Rotating wormhole model and checks](verification/rotating-wormhole.md).
+
+The network view joins flat regions at spherical mouths, glued in pairs by an orientation-preserving map. A pair is joined by a thin shell of exotic matter (surface energy density -1/(2πa)) or by a smooth collar R(s) that meets the flat exterior to second order and violates the null energy condition inside; neither is a vacuum wormhole. Light travels in straight lines between mouths, crosses a shell instantly, and is integrated through a collar, where it transmits or turns back by its impact against the throat radius. A collar may also rotate: it drags frames inside it, with no ergoregion, and a ray co-rotating near its throat can be trapped there. Eleven scenes cover a single pair, three ends, a same-universe handle, a cycle of three regions, the earliest of two events, no mouths, a smooth collar, the matching thin shell, three ends by collars, a rotating collar, and three ends by counter-rotating collars. Regions 0 and 1 show the two skies; later regions reuse them tinted. The camera is moved by hand through the mouths and collars. [Network model and checks](verification/network.md).
 
 The bridge view follows [Collas & Klein, *Embeddings and time evolution of the Schwarzschild wormhole*](https://arxiv.org/abs/1107.4871), Eqs. (3), (5), (21), (22), and (24). Its two colors distinguish the two signed spatial sheets. Embedding height is an auxiliary Euclidean coordinate, not a physical travel direction. The original [Einstein & Rosen paper (1935)](https://doi.org/10.1103/PhysRev.48.73) motivates the two-sheet construction; this view uses the modern Schwarzschild/Kruskal extension. [Fuller & Wheeler (1962)](https://doi.org/10.1103/PhysRev.128.919) analyze its causal obstruction.
 

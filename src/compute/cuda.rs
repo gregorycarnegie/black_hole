@@ -10,12 +10,16 @@ use cudarc::{
 
 pub const PTX: &str = include_str!("kernels.ptx");
 
-pub const KERNEL_NAMES: [&str; 31] = [
+pub const KERNEL_NAMES: [&str; 35] = [
     "bh_test_dust",
     "bh_wormhole",
     "bh_test_wormhole",
     "bh_multi_throat",
     "bh_test_multi_throat",
+    "bh_rotating_wormhole",
+    "bh_test_rotating_wormhole",
+    "bh_wormhole_network",
+    "bh_test_wormhole_network",
     "bh_geodesic",
     "bh_geodesic_single",
     "bh_geodesic_scalar",
@@ -65,6 +69,10 @@ pub struct CudaKernels {
     pub test_wormhole: CudaFunction,
     pub multi_throat: CudaFunction,
     pub test_multi_throat: CudaFunction,
+    pub rotating_wormhole: CudaFunction,
+    pub test_rotating_wormhole: CudaFunction,
+    pub wormhole_network: CudaFunction,
+    pub test_wormhole_network: CudaFunction,
     pub test_dust: CudaFunction,
     pub accumulate: CudaFunction,
     pub check_relativity: CudaFunction,
@@ -135,6 +143,10 @@ impl CudaKernels {
             test_wormhole: load("bh_test_wormhole")?,
             multi_throat: load("bh_multi_throat")?,
             test_multi_throat: load("bh_test_multi_throat")?,
+            rotating_wormhole: load("bh_rotating_wormhole")?,
+            test_rotating_wormhole: load("bh_test_rotating_wormhole")?,
+            wormhole_network: load("bh_wormhole_network")?,
+            test_wormhole_network: load("bh_test_wormhole_network")?,
             geodesic: load("bh_geodesic")?,
             geodesic_single,
             geodesic_scalar,
@@ -242,7 +254,7 @@ pub fn ptx_recorded_sha256() -> Option<&'static str> {
 }
 
 pub fn kernels_source_sha256() -> String {
-    const SOURCES: [(&str, &[u8]); 7] = [
+    const SOURCES: [(&str, &[u8]); 9] = [
         (
             "tools/cuda/kernels.rs",
             include_bytes!("../../tools/cuda/kernels.rs"),
@@ -251,6 +263,14 @@ pub fn kernels_source_sha256() -> String {
         (
             "src/wormhole/shared.rs",
             include_bytes!("../wormhole/shared.rs"),
+        ),
+        (
+            "src/wormhole/rotating/shared.rs",
+            include_bytes!("../wormhole/rotating/shared.rs"),
+        ),
+        (
+            "src/wormhole/network/shared.rs",
+            include_bytes!("../wormhole/network/shared.rs"),
         ),
         (
             "tools/cuda/oxide/Cargo.toml",

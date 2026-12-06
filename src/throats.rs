@@ -1,5 +1,6 @@
-//! Multi-throat wormhole view: geometry presets and controls, the signed-l camera and
-//! the status panel. The geometry and rays live in `black_hole::wormhole`.
+//! Multi-throat and rotating wormhole views: geometry presets and controls, the signed-l
+//! camera and the status panel. Each view keeps its own `ThroatView`. The geometry and
+//! rays live in `black_hole::wormhole` and `black_hole::wormhole::rotating`.
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -9,7 +10,10 @@ use bevy::{
     ui::Pressed,
     ui_widgets::Button,
 };
-use black_hole::wormhole::{Extremum, Profile, Validated, presets};
+use black_hole::wormhole::{
+    Extremum, Profile, Validated, presets,
+    rotating::{MAX_SPIN, Rotating, SPINS},
+};
 
 use crate::{
     bridge::{BridgeView, SimulationView},
@@ -106,6 +110,8 @@ pub struct ThroatView {
     pub outcomes: bool,
     /// Why the last edit was refused.
     pub notice: Option<String>,
+    /// Dimensionless frame dragging j (J = j a²). Only the rotating view sets it.
+    pub spin: f64,
 }
 
 impl Default for ThroatView {
@@ -120,6 +126,7 @@ impl Default for ThroatView {
             observer: Observer::new(12.0),
             outcomes: false,
             notice: None,
+            spin: 0.0,
         }
     }
 }
@@ -143,7 +150,10 @@ impl ThroatView {
         params[1] = params[1].clamp(UI_LENGTHS.0, UI_LENGTHS.1);
         params[2] = params[2].clamp(0.0, UI_MAX_K.min(UI_MAX_C / (params[1] * params[1])));
         let [a, sigma, k] = params;
-        match Profile::rational(a, sigma, k).validate() {
+        match Profile::rational(a, sigma, k)
+            .validate()
+            .and_then(|g| Rotating::new(g.clone(), self.spin).map(|_| g))
+        {
             Ok(geometry) => {
                 self.geometry = geometry;
                 self.custom = Some(params);
@@ -153,6 +163,59 @@ impl ThroatView {
                 self.notice = Some(format!("a={a} sigma={sigma} k={k:.2} refused: {error}"));
             }
         }
+    }
+
+    /// The rotating geometry of this view's profile and spin. Every geometry and spin
+    /// the controls accept validates (edits are refused otherwise).
+    pub fn rotating(&self) -> Rotating {
+        Rotating::new(self.geometry.clone(), self.spin).expect("controls keep a valid spin")
+    }
+
+    fn set_spin(&mut self, spin: f64) {
+        // Rounded to the step, so repeated presses land on exact presets.
+        let spin = ((spin * 100.0).round() / 100.0).clamp(-MAX_SPIN, MAX_SPIN);
+        match Rotating::new(self.geometry.clone(), spin) {
+            Ok(_) => {
+                self.spin = spin;
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(format!("j={spin} refused: {error}")),
+        }
+    }
+
+    /// Status of the rotating view.
+    pub fn rotating_status(&self) -> String {
+        let g = self.rotating();
+        let name = if self.custom.is_some() {
+            "Custom rational"
+        } else {
+            presets()[self.preset].name
+        };
+        let throat = self
+            .geometry
+            .throats()
+            .map(|t| t.l)
+            .min_by(|x, y| x.abs().total_cmp(&y.abs()))
+            .unwrap_or(0.0);
+        let o = &self.observer;
+        format!(
+            "Rotating wormhole (prescribed): {name} | j={:+.2} (J={:.2}) | omega at throat {:.4} | camera l={:+.2} facing {}\n\
+             ds2 = -dt2 + dl2 + Q [dth2 + sin2 th (dph - omega dt)2], omega = 2J/Q^1.5; Teo-inspired, not a matter solution; j is not a Kerr spin\n\
+             Camera: Eulerian (zero angular momentum) observer | vacuum only: no dust or polarization | no ergoregion for |j| < 0.5{}\n\
+             V outcomes: blue +end, orange -end, green trapped, magenta critical, red budget, yellow numerical | j = 0 uses the static kernel",
+            self.spin,
+            g.spin(),
+            g.omega(throat),
+            o.l,
+            if o.forward.dot(o.normal) < 0.0 {
+                "-l"
+            } else {
+                "+l"
+            },
+            self.notice
+                .as_ref()
+                .map_or(String::new(), |notice| format!(" | ! {notice}")),
+        )
     }
 
     fn select(&mut self, preset: usize) {
@@ -260,6 +323,16 @@ pub enum ThroatAction {
     Jump,
     Turn,
     Outcomes,
+    /// Change j by this much (rotating view only).
+    Spin(f64),
+    /// Step through the offered spins (rotating view only).
+    CycleSpin,
+}
+
+impl ThroatAction {
+    fn rotating_only(self) -> bool {
+        matches!(self, Self::Spin(_) | Self::CycleSpin)
+    }
 }
 
 pub fn spawn_buttons(panel: &mut ChildSpawnerCommands) {
@@ -282,6 +355,9 @@ pub fn spawn_buttons(panel: &mut ChildSpawnerCommands) {
                 ("Jump [J]", ThroatAction::Jump),
                 ("Turn [T]", ThroatAction::Turn),
                 ("Outcomes [V]", ThroatAction::Outcomes),
+                ("j - [A]", ThroatAction::Spin(-0.05)),
+                ("j + [S]", ThroatAction::Spin(0.05)),
+                ("Spin preset [C]", ThroatAction::CycleSpin),
             ] {
                 row.spawn((
                     Button,
@@ -399,8 +475,13 @@ pub fn draw_throat_plot(
     // image, which must never be written into.
     mut own: Local<Option<Handle<Image>>>,
 ) {
-    let visible = view.mode == SimulationView::MultiThroat;
-    let throats = &view.throats;
+    let Some(throats) = view.throat_view() else {
+        for (_, mut node) in &mut plots {
+            node.display = Display::None;
+        }
+        return;
+    };
+    let visible = true;
     let key = (throats.geometry.profile.clone(), throats.observer.l);
     for (mut image, mut node) in &mut plots {
         node.display = if visible {
@@ -446,6 +527,14 @@ pub fn apply(view: &mut ThroatView, action: ThroatAction) {
         ThroatAction::Jump => view.jump(),
         ThroatAction::Turn => view.observer.turn_around(),
         ThroatAction::Outcomes => view.outcomes = !view.outcomes,
+        ThroatAction::Spin(delta) => view.set_spin(view.spin + delta),
+        ThroatAction::CycleSpin => {
+            let next = SPINS
+                .iter()
+                .position(|&j| j == view.spin)
+                .map_or(0, |i| (i + 1) % SPINS.len());
+            view.set_spin(SPINS[next]);
+        }
     }
 }
 
@@ -502,12 +591,15 @@ pub fn update_throat_controls(
     buttons: Query<&ThroatAction, (Added<Pressed>, With<Button>)>,
     gamepads: Query<&Gamepad>,
 ) {
-    if view.mode != SimulationView::MultiThroat {
+    let rotating = view.mode == SimulationView::RotatingWormhole;
+    let Some(throats) = view.throat_view_mut() else {
         return;
-    }
-    let throats = &mut view.throats;
+    };
     if let Some(pad) = active_gamepad(&gamepads) {
         apply_gamepad(throats, pad, time.delta_secs_f64());
+        if rotating && pad.just_pressed(GamepadButton::DPadLeft) {
+            apply(throats, ThroatAction::CycleSpin);
+        }
     }
     for (key, action) in [
         (KeyCode::KeyL, ThroatAction::Preset),
@@ -516,8 +608,11 @@ pub fn update_throat_controls(
         (KeyCode::KeyJ, ThroatAction::Jump),
         (KeyCode::KeyT, ThroatAction::Turn),
         (KeyCode::KeyV, ThroatAction::Outcomes),
+        (KeyCode::KeyA, ThroatAction::Spin(-0.05)),
+        (KeyCode::KeyS, ThroatAction::Spin(0.05)),
+        (KeyCode::KeyC, ThroatAction::CycleSpin),
     ] {
-        if keys.just_pressed(key) {
+        if keys.just_pressed(key) && (rotating || !action.rotating_only()) {
             apply(throats, action);
         }
     }
@@ -544,10 +639,11 @@ pub fn update_throat_controls(
 
 pub fn draw_throat_controls(
     view: Res<BridgeView>,
-    mut buttons: Query<(&Hovered, &mut Node, &mut BackgroundColor), With<ThroatAction>>,
+    mut buttons: Query<(&ThroatAction, &Hovered, &mut Node, &mut BackgroundColor)>,
 ) {
-    for (hovered, mut node, mut color) in &mut buttons {
-        node.display = if view.mode == SimulationView::MultiThroat {
+    let rotating = view.mode == SimulationView::RotatingWormhole;
+    for (action, hovered, mut node, mut color) in &mut buttons {
+        node.display = if view.throat_view().is_some() && (rotating || !action.rotating_only()) {
             Display::Flex
         } else {
             Display::None

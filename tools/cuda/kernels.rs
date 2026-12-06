@@ -9,8 +9,23 @@ mod ellis {
     include!("../../src/ellis.rs");
 }
 
+// Mirrors the host's `wormhole::{shared, rotating::shared}`, whose paths the rotating
+// file uses.
 mod wormhole {
-    include!("../../src/wormhole/shared.rs");
+    pub mod shared {
+        include!("../../src/wormhole/shared.rs");
+    }
+    pub use shared::*;
+    pub mod rotating {
+        pub mod shared {
+            include!("../../src/wormhole/rotating/shared.rs");
+        }
+    }
+    pub mod network {
+        pub mod shared {
+            include!("../../src/wormhole/network/shared.rs");
+        }
+    }
 }
 
 // -- Thread indexing & scalar math intrinsics --------------------------------
@@ -3803,6 +3818,198 @@ pub unsafe fn bh_test_multi_throat(
         *results.add(out + 1) = vec4(ray.state[0], ray.state[1], ray.state[2], ray.status as f32);
         *results.add(out + 2) = vec4(ray.steps as f32, ray.turns as f32, ray.affine, ray.intensity);
         *results.add(out + 3) = vec4(half_dq, g.dust_density(c.x, c.w, q), ray.null_error, 0.0);
+    }
+}
+
+/// Rotating wormhole of `src/wormhole/rotating/shared.rs`, with the camera of
+/// `bh_multi_throat`: `cam.pos` holds the unit normal n at signed distance `camera_l`.
+/// The camera is the Eulerian observer, and the view is vacuum only (no dust).
+/// `flags`: bit 1 ray-outcome view. The host dispatches `bh_multi_throat` when J = 0.
+#[cuda_device::kernel]
+pub unsafe fn bh_rotating_wormhole(
+    out_image: *mut Vec4, cam: *const Camera, geometry: *const wormhole::rotating::shared::Spinning,
+    near_sky: *const Vec4, far_sky: *const Vec4,
+    width: u32, height: u32, near_w: u32, near_h: u32, far_w: u32, far_h: u32,
+    camera_l: f32, flags: u32,
+) {
+    let x = gid_x();
+    let y = gid_y();
+    if x >= width || y >= height { return; }
+    let cam = unsafe { &*cam };
+    let g = unsafe { &*geometry };
+    let u = (2.0 * (x as f32 + 0.5 + cam.jitter_x) / width as f32 - 1.0) * cam.aspect * cam.tan_half_fov;
+    let v = (1.0 - 2.0 * (y as f32 + 0.5 + cam.jitter_y) / height as f32) * cam.tan_half_fov;
+    let sight = (u * cam.right - v * cam.up + cam.forward).normalize();
+    let normal = [cam.pos.x, cam.pos.y, cam.pos.z];
+    let fallback = [cam.right.x, cam.right.y, cam.right.z];
+    let (p, ray, tangent) = g.camera(camera_l, normal, [sight.x, sight.y, sight.z], fallback, sqrt);
+    let trace = g.trace(camera_l, p, ray, cam.max_iter, sqrt);
+    let output = if cam.debug_heatmap != 0 {
+        heatmap_color(trace.steps as f32 / cam.max_iter.max(1) as f32)
+    } else if flags & 2 != 0 {
+        outcome_color(trace.status, trace.turns)
+    } else if trace.status == wormhole::ESCAPED_POSITIVE || trace.status == wormhole::ESCAPED_NEGATIVE {
+        let [l, p_end, chi, psi] = trace.state;
+        let (q_end, _) = g.geometry.metric(l);
+        let side = if l > 0.0 { 1.0 } else { -1.0 };
+        let sc = sincos(chi);
+        let sp = sincos(psi);
+        let d = wormhole::rotating::shared::sky_direction(
+            normal, tangent, g.axis, (sc.x, sc.y), (sp.x, sp.y),
+            side * p_end, ray.root_k * inverse_sqrt(q_end),
+        );
+        let direction = vec3(d[0], d[1], d[2]).normalize();
+        let sky = unsafe {
+            if trace.status == wormhole::ESCAPED_NEGATIVE { sample_skybox(direction, far_sky, far_w as i32, far_h as i32) }
+            else { sample_skybox(direction, near_sky, near_w as i32, near_h as i32) }
+        };
+        tonemap(sky)
+    } else if trace.status == wormhole::TRAPPED {
+        // No asymptotic source reaches a confined vacuum ray.
+        vec3(0.0, 0.0, 0.0)
+    } else {
+        vec3(1.0, 0.0, 1.0)
+    };
+    unsafe { *out_image.add((y * width + x) as usize) = vec4_v3_f(output, 1.0); }
+}
+
+/// Hue of each network region, used by the outcome view and to tell regions past the
+/// second apart on the two loaded skies.
+#[cuda_device::device]
+fn region_tint(region: u32) -> Vec3 {
+    match region {
+        0 => vec3(0.2, 0.45, 1.0),
+        1 => vec3(1.0, 0.55, 0.1),
+        2 => vec3(0.1, 0.85, 0.3),
+        3 => vec3(0.75, 0.35, 1.0),
+        4 => vec3(0.1, 0.9, 0.9),
+        5 => vec3(1.0, 0.85, 0.2),
+        6 => vec3(1.0, 0.4, 0.6),
+        _ => vec3(0.6, 0.6, 0.6),
+    }
+}
+
+/// Mouth network of `src/wormhole/network/shared.rs`. `cam.pos` is the camera's
+/// position in region `region` with its frame, or for `region = COLLAR + pair` the unit n
+/// inside that collar at coordinate `camera_s`, the frame in collar coordinates. Region 0
+/// shows `near_sky`, region 1 `far_sky`, and further regions alternate between them,
+/// tinted by `region_tint`. `flags`: bit 1 ray-outcome view.
+#[cuda_device::kernel]
+pub unsafe fn bh_wormhole_network(
+    out_image: *mut Vec4, cam: *const Camera, network: *const wormhole::network::shared::Network,
+    near_sky: *const Vec4, far_sky: *const Vec4,
+    width: u32, height: u32, near_w: u32, near_h: u32, far_w: u32, far_h: u32,
+    region: u32, camera_s: f32, flags: u32,
+) {
+    use wormhole::network::shared as net;
+    let x = gid_x();
+    let y = gid_y();
+    if x >= width || y >= height { return; }
+    let cam = unsafe { &*cam };
+    let network = unsafe { &*network };
+    let u = (2.0 * (x as f32 + 0.5 + cam.jitter_x) / width as f32 - 1.0) * cam.aspect * cam.tan_half_fov;
+    let v = (1.0 - 2.0 * (y as f32 + 0.5 + cam.jitter_y) / height as f32) * cam.tan_half_fov;
+    let sight = (u * cam.right - v * cam.up + cam.forward).normalize();
+    let trace = network.trace(
+        region, [cam.pos.x, cam.pos.y, cam.pos.z], [sight.x, sight.y, sight.z], camera_s, net::MAX_CROSSINGS,
+        f32::INFINITY, sqrt, |a| { let v = sincos(a); (v.x, v.y) },
+    );
+    let output = if cam.debug_heatmap != 0 {
+        // Collar RK4 steps; thin-shell crossings cost none.
+        heatmap_color((trace.steps as f32 / 2000.0).min(1.0))
+    } else if flags & 2 != 0 {
+        match trace.status {
+            net::ESCAPED => region_tint(trace.region) / (1.0 + 0.5 * trace.crossings as f32),
+            net::UNRESOLVED_EVENT => vec3(1.0, 0.0, 1.0),
+            net::UNRESOLVED_CROSSINGS => vec3(0.9, 0.1, 0.1),
+            net::UNRESOLVED_CRITICAL => vec3(0.8, 0.3, 1.0),
+            net::UNRESOLVED_BUDGET => vec3(1.0, 0.25, 0.0),
+            net::UNRESOLVED_NUMERICAL => vec3(1.0, 1.0, 0.0),
+            net::TRAPPED => vec3(0.1, 0.85, 0.3),
+            _ => vec3(1.0, 1.0, 1.0),
+        }
+    } else if trace.status == net::TRAPPED {
+        // No sky reaches a ray confined to a rotating collar.
+        vec3(0.0, 0.0, 0.0)
+    } else if trace.status == net::ESCAPED {
+        let d = trace.direction;
+        let direction = vec3(d[0], d[1], d[2]);
+        let sky = unsafe {
+            if trace.region % 2 == 1 { sample_skybox(direction, far_sky, far_w as i32, far_h as i32) }
+            else { sample_skybox(direction, near_sky, near_w as i32, near_h as i32) }
+        };
+        let tint = if trace.region < 2 { vec3(1.0, 1.0, 1.0) } else { 0.5 * (region_tint(trace.region) + vec3(1.0, 1.0, 1.0)) };
+        tonemap(sky * tint)
+    } else {
+        vec3(1.0, 0.0, 1.0)
+    };
+    unsafe { *out_image.add((y * width + x) as usize) = vec4_v3_f(output, 1.0); }
+}
+
+/// Per case, from (x, y, z, region) and (dx, dy, dz, s): [position, region],
+/// [direction, status], [distance, crossings, steps, null error], [s, time, R, ω], with R and ω
+/// of the starting collar at its s (0 outside a collar). Thread 0
+/// also echoes the descriptor
+/// after the cases: [header 0..3, partner of mouth 1], [sphere of the last mouth].
+#[cuda_device::kernel]
+pub unsafe fn bh_test_wormhole_network(
+    network: *const wormhole::network::shared::Network, cases: *const Vec4, results: *mut Vec4, count: u32,
+) {
+    use wormhole::network::shared as net;
+    let i = gid_x();
+    if i >= count { return; }
+    let network = unsafe { &*network };
+    let start = unsafe { *cases.add(2 * i as usize) };
+    let d = unsafe { *cases.add(2 * i as usize + 1) };
+    let t = network.trace(
+        start.w as u32, [start.x, start.y, start.z], [d.x, d.y, d.z], d.w, net::MAX_CROSSINGS, f32::INFINITY, sqrt,
+        |a| { let v = sincos(a); (v.x, v.y) },
+    );
+    // A start inside a collar also reports R and ω at its s, for the MN4 fixtures.
+    let region = start.w as u32;
+    let probe = if region >= net::COLLAR && region - net::COLLAR < network.mouth_count() / 2 {
+        let m = &network.mouths[(2 * (region - net::COLLAR)) as usize];
+        (m.radius(d.w).0, m.omega(d.w).0)
+    } else {
+        (0.0, 0.0)
+    };
+    let out = 4 * i as usize;
+    unsafe {
+        *results.add(out) = vec4(t.position[0], t.position[1], t.position[2], t.region as f32);
+        *results.add(out + 1) = vec4(t.direction[0], t.direction[1], t.direction[2], t.status as f32);
+        *results.add(out + 2) = vec4(t.distance, t.crossings as f32, t.steps as f32, t.null_error);
+        *results.add(out + 3) = vec4(t.s, t.time, probe.0, probe.1);
+        if i == 0 {
+            let h = network.header;
+            let last = network.mouths[(h[2].max(1) - 1) as usize].sphere;
+            *results.add(4 * count as usize) = vec4(h[0] as f32, h[1] as f32, h[2] as f32, network.mouths[1].ids[1] as f32);
+            *results.add(4 * count as usize + 1) = vec4(last[0], last[1], last[2], last[3]);
+        }
+    }
+}
+
+/// Per case, from (l, p, √K, L) and (P, 0, 0, 0): [l', p', χ', ψ'], [τ', Q, Q'/2, ω],
+/// [final l, p, χ, ψ], [t, status, steps, turns], [affine, null error, classify, 0].
+#[cuda_device::kernel]
+pub unsafe fn bh_test_rotating_wormhole(
+    geometry: *const wormhole::rotating::shared::Spinning, cases: *const Vec4, results: *mut Vec4, count: u32,
+) {
+    let i = gid_x();
+    if i >= count { return; }
+    let g = unsafe { &*geometry };
+    let c = unsafe { *cases.add(2 * i as usize) };
+    let e = unsafe { *cases.add(2 * i as usize + 1) };
+    let ray = wormhole::rotating::shared::Ray { energy: e.x, k: c.z * c.z, root_k: c.z, lz: c.w };
+    let rhs = g.rhs([c.x, c.y, 0.0, 0.0, 0.0], ray, sqrt);
+    let (q, half_dq, omega) = g.frame(c.x, sqrt);
+    let trace = g.trace(c.x, c.y, ray, 100_000, sqrt);
+    let out = 5 * i as usize;
+    unsafe {
+        *results.add(out) = vec4(rhs[0], rhs[1], rhs[2], rhs[3]);
+        *results.add(out + 1) = vec4(rhs[4], q, half_dq, omega);
+        *results.add(out + 2) = vec4(trace.state[0], trace.state[1], trace.state[2], trace.state[3]);
+        *results.add(out + 3) = vec4(trace.time, trace.status as f32, trace.steps as f32, trace.turns as f32);
+        *results.add(out + 4) = vec4(trace.affine, trace.null_error, g.classify(c.x, c.y, ray) as f32, 0.0);
     }
 }
 

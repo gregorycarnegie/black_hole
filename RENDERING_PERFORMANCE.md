@@ -637,6 +637,114 @@ The diagnostic view is the ray-outcome view for multi-throat and the step heatma
 
 **Not measured:** occupancy beyond the register counts above.
 
+## Advanced wormholes (rotating view and mouth network)
+
+The rotating view ([verification/rotating-wormhole.md](verification/rotating-wormhole.md)) and the mouth network with thin shells, smooth collars and rotating collars ([verification/network.md](verification/network.md)) add the kernels `bh_rotating_wormhole` and `bh_wormhole_network`.
+
+**Setup.** RTX 4090 at 2625 MHz, driver 621.01, CUDA 13.5 `ptxas`, checked-in PTX, release build. `--profile-renderer [--profile-view V] --profile-size W×H`, no vsync, default render scale 0.5 (so a 960×540 window traces 480×270 rays and 1920×1080 traces 960×540), 12 warm-up frames then 120 timed frames per phase. Each frame is the whole app frame, including the window and the accumulation pass. Kernel-only times are under "Kernel only" and the split of the frame into kernel, accumulation, upload and readback under "Frame breakdown" below. Scenes: Kerr default pose (still, then orbiting); Ellis and multi-throat defaults; rotating view on the Ellis profile, j = 0.15, l = 12; network "Single pair"; `collar` = "Smooth collar" (a = 2, L = 4, camera at z = 12); `rotating-collar` = "Rotating collar" (the same with j = 0.2).
+
+**Same-run A/B for the existing modes.** The baseline is commit 3d76e8b built in a separate worktree with the same two profiling patches (`--profile-size`, 120 samples). The two binaries ran interleaved, two runs each in alternating order, and each figure is the median of those runs. Each run is `target/release/black_hole.exe --profile-renderer --profile-size W×H [--profile-view V]`.
+
+| Window | View | Phase | 3d76e8b median / p95 (ms) | Now median / p95 (ms) | Δ median | Δ p95 |
+|---|---|---|---:|---:|---:|---:|
+| 960×540 | Kerr | still | 13.80 / 17.30 | 14.07 / 17.25 | +2.0% | −0.3% |
+| 960×540 | Kerr | orbit | 12.31 / 13.41 | 12.22 / 13.15 | −0.7% | −1.9% |
+| 960×540 | Ellis | still / moving / dust / diagnostic | 2.44 / 2.34 / 2.44 / 2.15 | 2.22 / 2.08 / 2.32 / 2.12 | −11% to −1% | −12% to −1% |
+| 960×540 | Multi-throat | still / moving / dust / diagnostic | 2.58 / 2.52 / 3.11 / 2.47 | 2.56 / 2.58 / 3.22 / 2.38 | −3.4% to +3.5% | −5.7% to +3.7% |
+| 1920×1080 | Kerr | still | 21.03 / 22.14 | 21.24 / 22.07 | +1.0% | −0.3% |
+| 1920×1080 | Kerr | orbit | 21.43 / 23.09 | 21.51 / 23.85 | +0.4% | +3.3% |
+| 1920×1080 | Ellis | still / moving / dust / diagnostic | 2.86 / 2.79 / 3.40 / 2.79 | 2.96 / 2.75 / 3.30 / 2.69 | −3.6% to +3.7% | −3.3% to +0.3% |
+| 1920×1080 | Multi-throat | still / moving / dust / diagnostic | 4.15 / 4.05 / 5.82 / 4.12 | 4.29 / 4.12 / 6.05 / 4.31 | +1.9% to +4.9% | +1.7% to +4.5% |
+
+Every median is within the 5% budget and every p95 within 10%. With comments, branch labels and local-depot numbers ignored, all 71 kernels and device functions of the 3d76e8b PTX are instruction for instruction the same now; the five new symbols are `bh_rotating_wormhole`, `bh_test_rotating_wormhole`, `bh_wormhole_network`, `bh_test_wormhole_network` and `region_tint`. So the differences above are run-to-run noise or host-side frame work, not kernel changes. The multi-throat view at 1920×1080 was slower in both runs (+1.9% to +4.9%), which is close to the budget and worth rechecking with more runs.
+
+**New views** (no baseline exists at 3d76e8b), median / p95 in ms, still / moving / dust / diagnostic:
+
+| View | 960×540 window | 1920×1080 window |
+|---|---|---|
+| Rotating, j = 0.15 | 2.95 / 2.84 / 2.92 / 2.83 (p95 ≤ 3.75) | 4.72 / 4.49 / 4.46 / 4.53 (p95 ≤ 5.40) |
+| Network, single pair | 2.02 / 2.17 / 1.94 / 2.07 (p95 ≤ 2.89) | 2.07 / 2.13 / 2.12 / 2.00 (p95 ≤ 2.81) |
+| Smooth collar | 2.53 / 2.33 / 2.28 / 2.19 (p95 ≤ 3.17) | 3.07 / 2.75 / 2.91 / 2.79 (p95 ≤ 3.95) |
+| Rotating collar, j = 0.2 | 4.78 / 4.14 / 4.12 / 4.20 (p95 ≤ 5.96) | 6.24 / 5.73 / 5.79 / 5.79 (p95 ≤ 7.39) |
+
+**Against the targets (spec §10).**
+
+- Rotating view ≤ 3× multi-throat: 0.9–1.2× per phase (0.7× with dust, which the rotating view does not render), and far above 30 FPS (p95 ≤ 5.4 ms against 33.3 ms).
+- Flat network ≤ 2× multi-throat: below 1× at both sizes.
+- Rotating collars ≤ 4× a comparable single rotating collar: the rotating-collar scene costs 1.3–1.6× the rotating view and 1.8–2.1× the static smooth collar. No multi-collar rotating scene was profiled on its own.
+
+The single-pair network takes about 2.0 ms at both window sizes, so its frame is bound by fixed per-frame work, not by tracing. Its earlier figures of 1.65–1.78 ms (M4) against 1.78–2.29 ms (M5) in separate runs are within that floor's run-to-run spread, not a measured kernel regression.
+
+**Kernel only.** `cargo test --release --bin black_hole -- --ignored --nocapture --exact compute::pipeline::advanced_wormhole_kernel_benchmark` times each kernel alone with CUDA events: median / p95 of 100 launches after 10 warm-ups, vacuum, 1×1 skies, 16×16 blocks, 60° field of view, `max_iter` 10 000. Rotating and multi-throat cameras sit at l = 12 looking at the throat (normal (0.6, 0.48, 0.64)) or at l = 0 looking along it, which is on the Ellis profile's critical ring and in the double throat's cavity. Network scenes use their start cameras, and each collar scene is timed again from s = 0 inside its first collar, at the same normal, looking along the throat. Ranges over three runs (two for the in-collar cameras):
+
+| Rays | Scene | `bh_multi_throat` (ms) | Rotating j = 0.15 (ms) | Rotating j = 0.45 (ms) |
+|---|---|---:|---:|---:|
+| 960×540 | Ellis limit, l = 12 | 1.09–1.16 | 2.10–2.22 (1.81–1.93×) | 3.06–3.07 (2.64–2.82×) |
+| 960×540 | Ellis limit, l = 0 | 1.14 | 1.79 (1.57×) | 1.37–1.38 (1.21×) |
+| 960×540 | Double throat, l = 12 | 1.60–1.61 | 3.09–3.10 (1.93–1.94×) | 3.12–3.14 (1.95×) |
+| 960×540 | Double throat, l = 0 | 0.69 | 1.08 (1.57×) | 0.91–0.92 (1.32–1.33×) |
+| 1920×1080 | Ellis limit, l = 12 | 4.25–4.27 | 8.18 (1.92×) | 8.64–8.65 (2.02–2.04×) |
+| 1920×1080 | Double throat, l = 12 | 5.68–5.70 | 10.73–10.75 (1.89×) | 10.85–10.86 (1.91×) |
+
+| `bh_wormhole_network` scene | 960×540 rays (ms) | 1920×1080 rays (ms) |
+|---|---:|---:|
+| Flat scenes (single pair, three ends, handle, cycle, earliest event, thin shell; no mouths) | 0.026–0.034 (0.022) | 0.090–0.100 (0.077–0.084) |
+| Smooth collar | 0.68 | 1.51–1.52 |
+| Three ends by collars | 0.66 | 0.90 |
+| Rotating collar, j = 0.2 | 2.40–2.41 | 4.94–4.96 |
+| Three ends by counter-rotating collars | 2.54–2.55 | 3.75–3.79 |
+| Smooth collar, inside at s = 0 | 1.80 | 5.97 |
+| Three ends by collars, inside at s = 0 | 1.98 | 6.03–6.05 |
+| Rotating collar, inside at s = 0 | 2.86 | 9.60–9.65 |
+| Three ends by counter-rotating collars, inside at s = 0 | 3.00–3.02 | 9.67–9.68 |
+
+On kernel time alone the targets still hold: the rotating kernel costs 1.2–2.8× `bh_multi_throat` on the same profile (target ≤ 3×; the largest ratio is j = 0.45 at l = 12 on the Ellis profile, where dragging lengthens the paths), the flat network costs about 2% of `bh_multi_throat` (target ≤ 2×), and the three counter-rotating collars cost 0.76–1.06× the single rotating collar (target ≤ 4×). A flat network frame traces in 26 µs at 960×540 against about 2.0 ms for the whole app frame, so that frame's cost is almost entirely fixed per-frame work (window, accumulation, egui), as the size-independence above already suggested.
+
+**Ray statistics.** `advanced_wormhole_ray_statistics` (ignored, host only) runs the shared trace code for every fourth pixel of the same 960×540 cameras (32 400 rays each), so the counts are the GPU's. Both solvers are fixed-step RK4, so there are no retries.
+
+| Scene | Mean / p95 / max steps | Mean crossings or turns | Outcomes | Max null residual |
+|---|---|---|---|---:|
+| `bh_multi_throat`, Ellis limit, l = 12 / l = 0 | 285 / 354 / 635; 283 / 351 / 443 | — | +end 85.3%; ±end 49.8% / 49.7%, critical 0.53% | — |
+| `bh_multi_throat`, double throat, l = 12 / l = 0 | 363 / 478 / 942; 129 / 370 / 575 | — | −end 69.5%; trapped 61.4% | — |
+| Rotating, Ellis limit, j = 0.15, l = 12 | 287 / 361 / 722 | 0.83 turns | +end 83.2%, −end 16.8% | 3.7e-6 |
+| Rotating, Ellis limit, j = 0.45, l = 12 | 296 / 389 / 823 | 0.61 turns | +end 61.5%, −end 38.5% | 3.6e-6 |
+| Rotating, Ellis limit, j = 0.15 / 0.45, l = 0 | 236 / 284 / 359; 180 / 213 / 272 | 0 | ±end 49.8% / 49.7%, critical 0.53% | 3.2e-6 |
+| Rotating, double throat, j = 0.15 / 0.45, l = 12 | 363 / 480 / 888; 365 / 497 / 1053 | 0.30; 0.25 turns | −end 70.1%; 75.0% | 4.1e-6 |
+| Rotating, double throat, j = 0.15 / 0.45, l = 0 | 109 / 352 / 540; 79 / 324 / 496 | 0 | trapped 66.2%; 74.1% | 3.7e-6 |
+| Network, flat scenes | 0 | 0.00–0.22 crossings, max 2 | escaped 100% | 0 |
+| Network, smooth collar; three ends by collars | 30 / 184 / 535; 9 / 89 / 479 | 0.22; 0.07 | escaped 100% | 1.5e-6 |
+| Network, rotating collar; counter-rotating three ends | 40 / 231 / 872; 12 / 128 / 828 | 0.22; 0.07 | escaped 100% | 2.2e-6 |
+| Network, smooth collars, inside at s = 0 | 140 / 229 / 530 | 0 | escaped 100% | 1.2e-6 |
+| Network, rotating collars, inside at s = 0 | 170 / 263 / 570–634 | 0 | escaped 100% | 1.5e-6 |
+
+No ray in any of these scenes ran out of budget, failed a numerical check, hit the crossing limit or was an unresolved event. What the two tables together say:
+
+- At l = 12 the rotating view takes the same steps as `bh_multi_throat` on the same camera (287 against 285 on the Ellis limit, 363 against 363 on the double throat), and at l = 0 fewer (236 against 283, 109 against 129), so its 1.6–1.9× cost at j = 0.15 is per-step work: the binary32 (χ, ψ) state and ω. At j = 0.45 on the Ellis limit, 38.5% of rays turn back at the dragged barrier instead of crossing, which raises it to 2.6–2.8×.
+- A smooth-collar step costs about 3× a multi-throat step (1.80 ms for a mean of 140 steps from inside, against 1.14 ms for 283 on the Ellis limit at l = 0), because it carries the full collar vector rather than (l, p).
+- The rotating collar is 1.6× the smooth collar from inside (170 against 140 mean steps, 2.86 against 1.80 ms) but 3.5× from outside (2.39 against 0.68 ms) with 40 against 30 mean steps. The extra cost from outside therefore comes from entering the collar, not from steps. That is consistent with the barrier classifier's interval search, which runs once per ray that enters, and with warp divergence between the 22% of rays that enter and the rest; neither was measured directly.
+
+**Occupancy** (theoretical, `cuOccupancyMaxActiveBlocksPerMultiprocessor` for the renderer's 16×16 blocks on the RTX 4090's 1536 threads per SM): `bh_multi_throat` 4 blocks (67%), `bh_rotating_wormhole` 3 blocks (50%), `bh_wormhole_network` 2 blocks (33%), each limited by registers. Achieved occupancy needs Nsight Compute, which was not run.
+
+**Frame breakdown (Nsight Systems).** `nsys profile --trace=cuda --sample=none --cpuctxsw=none target/release/black_hole.exe --profile-renderer --profile-view V` (800×600 window, so 400×300 rays), then the CUDA kernel and memcpy records of each phase's 120 timed frames from the exported SQLite. The frame period is the GPU-timeline interval between successive render-kernel starts; tracing adds about 0.3 ms to it. Medians, still / moving / dust / diagnostic:
+
+| View | Frame period (ms) | Render kernel (ms) | Render share |
+|---|---|---|---:|
+| Multi-throat | 3.00 / 2.93 / 3.76 / 2.91 | 0.71 / 0.72 / 1.35 / 0.68 | 23–36% |
+| Rotating, j = 0.15 | 2.92 / 2.81 / 2.83 / 2.91 | 0.89 / 0.84 / 0.84 / 0.84 | 29–30% |
+| Network, single pair | 2.17 / 2.33 / 2.35 / 1.96 | 0.008 / 0.008 / 0.008 / 0.006 | < 0.5% |
+| Smooth collar | 2.74 / 2.33 / 2.39 / 2.19 | 0.62 / 0.56 / 0.55 / 0.55 | 22–25% |
+| Rotating collar, j = 0.2 | 4.97 / 4.07 / 4.06 / 3.98 | 2.91 / 1.94 / 1.93 / 1.94 | 47–58% |
+
+In every view and phase the accumulation kernel `bh_accumulate` takes 2.0–2.4 µs, the per-frame camera upload (host to device) 0.3–0.4 µs, and the image readback (device to host, the one memcpy per frame) 19.2–19.4 µs. The geometry and network descriptors are uploaded only when the scene changes. Apart from the render kernel, CUDA work is therefore about 22 µs a frame. The rest of the period (about 2 ms in every view) is host and wgpu frame work outside CUDA, which is why the single-pair network frame costs the same at both window sizes. The moving, dust and diagnostic phases turn the view 0.01 rad a frame (1.3 rad over a phase), so in the collar scenes the collar covers less of the image than in the still phase; that is why the rotating collar's still kernel (2.91 ms) costs more than its moving ones (1.94 ms).
+
+**Multi-throat reproduction.** `multi_throat_benchmark` with `PINNED_PTX` set to the 3d76e8b `kernels.ptx` (from `git show 3d76e8b:src/compute/kernels.ptx`): every preset and camera within −0.8% to +1.0% of the pinned kernel, and the medians fall inside the ranges of the multi-throat table above (double throat l = 12 1.69 ms, five throats 3.39 ms). `multi_throat_ray_statistics` gives the same step counts and outcome fractions as its table, row for row.
+
+**Registers** (`ptxas --gpu-name sm_89 -v`): `bh_wormhole` 52, `bh_multi_throat` 63, `bh_rotating_wormhole` 69, `bh_wormhole_network` 90. None spills. `bh_wormhole_network` has a 344-byte stack frame, mostly the rotating-collar barrier's depth-first stack (25 intervals and depths).
+
+**Per-frame work.** The network descriptor is uploaded only when the scene changes; flat legs are exact straight lines with linear tests over at most 16 mouths, and only collars are integrated. j = 0 in the rotating view dispatches the unchanged `bh_multi_throat`, and a collar with j = 0 takes the static collar's exact step.
+
+**Not measured:** achieved occupancy, memory bandwidth and warp divergence (Nsight Compute needs elevation on this machine and was not run), and the host side of the ~2 ms frame floor.
+
 ## Experiment order
 
 1. **Measure the interactive frame.** Fix the camera, spin, disk preset, pixel dimensions, and render mode for each comparison. Start with single-hole thermal intensity, then compare polarized or synchrotron-heavy rendering and the binary scene. Include a view with a prominent photon ring and measure the Ellis kernel separately if the wormhole view is slow. Record median and 95th-percentile frame times after warm-up. Time the geodesic and accumulation kernels with CUDA events. Measure the host wait/readback, Bevy texture upload, and total frame time separately. Use the `H` heatmap to locate long rays and count rejected attempts separately from outer iterations. If a few long-running rays dominate, check warp divergence, register pressure, and spills before changing block size or splitting up the ray work. [Existing CUDA-event example](tests/common/gpu.rs#L229) · [Kernel dispatch](src/compute/pipeline.rs#L356) · [Display path](src/compute/accumulate.rs#L156)

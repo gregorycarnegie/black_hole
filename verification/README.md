@@ -87,6 +87,14 @@ The [multi-throat notes](multi-throat.md) cover the rational-bump profiles,
 host validation of their extrema, the exact outcome classification, the
 `MultiThroat.lean` proofs (throats, equator, light-ring stability, cavity
 confinement, dust continuity, fixtures), and the GPU parity and image tests.
+The [rotating wormhole notes](rotating-wormhole.md) cover the frame-dragged
+metric, the pole-free reduced solver, its exact classification, and the
+`RotatingWormhole.lean` proofs (obligations RW1–RW4).
+The [network notes](network.md) cover the flat regions glued at spherical
+mouths by thin shells or smooth, optionally rotating, collars, the binary32
+event tests and collar integration, the end decision and trapped rays of
+rotating collars, and the `Network.lean`, `Collar.lean` and `NetworkFixture.lean`
+proofs (obligations MN1–MN4).
 
 All lengths below are in gravitational radii, with G = c = M = 1. Theorems state
 their hypotheses explicitly; they do not establish that every runtime input

@@ -1,9 +1,13 @@
 //! Static spherical wormholes with one or more throats: host-side validation,
 //! extrema, presets and the GPU descriptor. The ray equations themselves are in
 //! `shared.rs`, which the CUDA kernels include verbatim. See
-//! `verification/multi-throat.md` for the model, its limits and the checks.
+//! `verification/multi-throat.md` for the model, its limits and the checks. The
+//! rotating variant in `rotating` reuses `Validated` and keeps this ABI unchanged; with
+//! j = 0 the renderer dispatches the static kernel.
 
+pub mod network;
 pub mod reference;
+pub mod rotating;
 pub mod shared;
 
 use std::fmt;

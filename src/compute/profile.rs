@@ -29,7 +29,7 @@ use crate::{
 
 use super::{accumulate::dispatch_accumulate, pipeline::capture_ray_profile};
 
-const SAMPLES: usize = 60;
+const SAMPLES: usize = 120;
 const WARMUP: usize = 12;
 const PHASE_FRAMES: usize = SAMPLES + WARMUP;
 pub(super) const RAY_FIELDS: usize = 18;
@@ -68,8 +68,10 @@ impl RayProfile {
 /// `--profile-view ellis` or `--profile-view multi-throat` times that wormhole view
 /// instead of the Kerr scene: still, moving, moving with dust, and moving with the
 /// diagnostic view (outcomes, or the heatmap for Ellis). No ray CSV is written.
+/// `collar` and `rotating-collar` are the network view on its smooth-collar and
+/// rotating-collar scenes; the second field is the network scene.
 #[derive(Resource)]
-struct Target(Option<SimulationView>);
+struct Target(Option<SimulationView>, usize);
 
 const WORMHOLE_PHASES: [&str; 4] = ["still", "moving", "moving, dust", "moving, diagnostic"];
 
@@ -88,9 +90,28 @@ pub(crate) fn install(app: &mut App) {
         .map(|i| match args.get(i + 1).map(String::as_str) {
             Some("ellis") => SimulationView::Ellis,
             Some("multi-throat") => SimulationView::MultiThroat,
-            other => panic!("--profile-view takes ellis or multi-throat, not {other:?}"),
+            Some("rotating") => SimulationView::RotatingWormhole,
+            Some("network" | "collar" | "rotating-collar") => SimulationView::MouthNetwork,
+            other => {
+                panic!(
+                    "--profile-view takes ellis, multi-throat, rotating, network, collar or rotating-collar, not {other:?}"
+                )
+            }
         });
-    app.insert_resource(Target(target))
+    let named = |name: &str| {
+        black_hole::wormhole::network::scenes()
+            .iter()
+            .position(|s| s.name == name)
+            .unwrap_or_else(|| panic!("the {name:?} scene exists"))
+    };
+    let scene = if args.iter().any(|arg| arg == "collar") {
+        named("Smooth collar")
+    } else if args.iter().any(|arg| arg == "rotating-collar") {
+        named("Rotating collar")
+    } else {
+        0
+    };
+    app.insert_resource(Target(target, scene))
         .init_resource::<RayProfile>()
         .insert_resource(WinitSettings::continuous())
         .add_plugins(ExtractResourcePlugin::<RayProfile>::default())
@@ -121,6 +142,7 @@ fn profile_frame(
     let previous = run.previous.replace(now);
 
     if let Some(mode) = target.0 {
+        view.network.scene = target.1;
         profile_wormhole(
             &mut run, mode, &mut view, &mut cam, previous, now, &mut exit,
         );
@@ -213,8 +235,15 @@ fn profile_wormhole(
         view.mode = mode;
         view.matter_enabled = phase == 2;
         view.matter_time = 0.0;
-        view.throats.observer = crate::throats::Observer::new(12.0);
-        view.throats.outcomes = phase == 3 && mode == SimulationView::MultiThroat;
+        if let Some(throats) = view.throat_view_mut() {
+            throats.observer = crate::throats::Observer::new(12.0);
+            throats.outcomes = phase == 3;
+        }
+        if mode == SimulationView::MouthNetwork {
+            let scene = view.network.scene;
+            view.network = crate::network_view::NetworkView::new(scene);
+            view.network.outcomes = phase == 3;
+        }
         cam.debug_heatmap = phase == 3 && mode == SimulationView::Ellis;
         cam.azimuth = 0.0;
         cam.is_moving = true;
@@ -222,7 +251,12 @@ fn profile_wormhole(
     if phase > 0 {
         // Turn the camera a little every frame, so no frame reuses the last.
         cam.azimuth += 0.01;
-        view.throats.observer.orbit(0.01, 0.0);
+        if let Some(throats) = view.throat_view_mut() {
+            throats.observer.orbit(0.01, 0.0);
+        }
+        if mode == SimulationView::MouthNetwork {
+            view.network.observer.look(0.01, 0.0);
+        }
         cam.is_moving = true;
     }
     run.frame += 1;
