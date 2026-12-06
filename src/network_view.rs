@@ -6,8 +6,8 @@
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     math::{DQuat, DVec2, DVec3},
-    window::PrimaryWindow,
     prelude::*,
+    window::PrimaryWindow,
 };
 use black_hole::wormhole::network::{
     NetworkError, Pair, Place, SPIN_LIMIT, Validated, reference::first_entry, scenes,
@@ -224,7 +224,10 @@ impl NetworkView {
     /// Turn the selected pair's spin axis to the next coordinate axis of end 0's region.
     pub fn axis(&mut self) {
         self.edit(|pair| {
-            let at = AXES.iter().position(|&a| a == pair.axis).unwrap_or(AXES.len() - 1);
+            let at = AXES
+                .iter()
+                .position(|&a| a == pair.axis)
+                .unwrap_or(AXES.len() - 1);
             pair.axis = AXES[(at + 1) % AXES.len()];
         });
     }
@@ -237,7 +240,13 @@ impl NetworkView {
             self.notice = Some("pick a mouth from a flat region, not inside a collar".to_owned());
             return;
         }
-        let hit = first_entry(&self.net, o.region, o.position.to_array(), sight.to_array(), None);
+        let hit = first_entry(
+            &self.net,
+            o.region,
+            o.position.to_array(),
+            sight.to_array(),
+            None,
+        );
         match hit {
             Some((mouth, _)) => {
                 self.selected = mouth / 2;
@@ -267,7 +276,10 @@ impl NetworkView {
                 d(a).total_cmp(&d(b))
             });
         let Some(end) = here else {
-            self.notice = Some(format!("pair {} has no mouth in region {}", self.selected, o.region));
+            self.notice = Some(format!(
+                "pair {} has no mouth in region {}",
+                self.selected, o.region
+            ));
             return;
         };
         let shift = o.forward * distance;
@@ -479,7 +491,9 @@ pub fn update_network_controls(
     // A left click that barely moves picks a mouth; a drag looks around. `cam.dragging`
     // is false for a press that began on a panel.
     let window = windows.single().ok();
-    let cursor = window.and_then(|w| w.cursor_position()).map(|c| c.as_dvec2());
+    let cursor = window
+        .and_then(|w| w.cursor_position())
+        .map(|c| c.as_dvec2());
     if mouse.just_pressed(MouseButton::Left) {
         *press = cursor.filter(|_| cam.dragging);
     }
@@ -488,7 +502,11 @@ pub fn update_network_controls(
         && from.distance(at) < CLICK_SLOP
     {
         let size = DVec2::new(f64::from(w.width()), f64::from(w.height()));
-        network.pick(network.observer.sight(at, size, f64::from(cam.tan_half_fov())));
+        network.pick(
+            network
+                .observer
+                .sight(at, size, f64::from(cam.tan_half_fov())),
+        );
     }
     if let Some(pad) = active_gamepad(&gamepads) {
         apply_gamepad(network, pad, time.delta_secs_f64());
@@ -701,7 +719,10 @@ mod tests {
         assert_eq!((pair(&view).0, pair(&view).1), (4.5, 9.0));
         assert!(view.status().contains("a = 4.50"));
         apply(&mut view, NetworkAction::Radius(1));
-        assert_eq!((pair(&view).0, pair(&view).1, view.notice.as_ref()), (0.5, 1.0, None));
+        assert_eq!(
+            (pair(&view).0, pair(&view).1, view.notice.as_ref()),
+            (0.5, 1.0, None)
+        );
         apply(&mut view, NetworkAction::Radius(-1));
         assert_eq!(pair(&view).0, 4.5);
         // A camera at s = -3 in the L = 4 collar refuses a = 1.5 (L = 3).
@@ -709,10 +730,18 @@ mod tests {
         view.walk(8.5);
         apply(&mut view, NetworkAction::Radius(-1));
         assert_eq!(pair(&view).0, 2.0);
-        assert!(view.notice.as_ref().is_some_and(|n| n.contains("collar position")));
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("collar position"))
+        );
         // The rotating collar's axis cycles y → z → x → y.
         let mut view = NetworkView::new(named("Rotating collar"));
-        for (axis, name) in [([0.0, 0.0, 1.0], "z"), ([1.0, 0.0, 0.0], "x"), ([0.0, 1.0, 0.0], "y")] {
+        for (axis, name) in [
+            ([0.0, 0.0, 1.0], "z"),
+            ([1.0, 0.0, 0.0], "x"),
+            ([0.0, 1.0, 0.0], "y"),
+        ] {
             apply(&mut view, NetworkAction::Axis);
             assert_eq!((pair(&view).2, view.notice.as_ref()), (axis, None));
             assert!(view.status().contains(&format!("spin axis {name}")));
@@ -725,7 +754,10 @@ mod tests {
         let mut view = NetworkView::new(named("Three ends"));
         let at = view.observer.position;
         // Aim at each region-0 mouth's centre: pair 0 at x = -5, pair 1 at x = 5.
-        for (center, pair) in [(DVec3::new(5.0, 0.0, 0.0), 1), (DVec3::new(-5.0, 0.0, 0.0), 0)] {
+        for (center, pair) in [
+            (DVec3::new(5.0, 0.0, 0.0), 1),
+            (DVec3::new(-5.0, 0.0, 0.0), 0),
+        ] {
             view.pick((center - at).normalize());
             assert_eq!((view.selected, view.notice.as_ref()), (pair, None));
         }
@@ -755,7 +787,10 @@ mod tests {
         view.observer.up = DVec3::Y;
         let center = |view: &NetworkView, pair: usize| view.net.scene.pairs[pair].ends[0].center;
         apply(&mut view, NetworkAction::Move(MOVE_STEP));
-        assert_eq!((center(&view, 0), view.notice.as_ref()), ([-4.0, 0.0, 0.0], None));
+        assert_eq!(
+            (center(&view, 0), view.notice.as_ref()),
+            ([-4.0, 0.0, 0.0], None)
+        );
         // Five more units (to x = 1) would overlap pair 1's ball: refused, scene kept.
         view.move_mouth(5.0);
         assert_eq!(center(&view, 0), [-4.0, 0.0, 0.0]);
@@ -767,10 +802,18 @@ mod tests {
         assert_eq!((view.observer.region, view.notice.as_ref()), (1, None));
         apply(&mut view, NetworkAction::NextPair);
         apply(&mut view, NetworkAction::Move(MOVE_STEP));
-        assert!(view.notice.as_ref().is_some_and(|n| n.contains("no mouth in region 1")));
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("no mouth in region 1"))
+        );
         apply(&mut view, NetworkAction::Region(3));
         assert_eq!(view.observer.region, 1);
-        assert!(view.notice.as_ref().is_some_and(|n| n.contains("3 regions")));
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("3 regions"))
+        );
         assert!(orthonormal(&view.observer));
     }
 

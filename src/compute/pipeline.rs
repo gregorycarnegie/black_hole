@@ -8,8 +8,7 @@ use cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg};
 
 use super::{
     CameraUniform, DiskConfigUniform, GeodesicImage, NetworkSkyData, ObjectsUniform,
-    OtherSkyboxData,
-    RayExperiments, SkyboxData,
+    OtherSkyboxData, RayExperiments, SkyboxData,
     cuda::shared_cuda,
     profile::{RAY_FIELDS, RayProfile, write_ray_profile},
 };
@@ -1319,7 +1318,8 @@ fn advanced_wormhole_kernel_benchmark() {
     // Regions 0 and 1 take near and far; later ones repeat near, tinted.
     let sky_table = {
         use super::network_sky::{FAR, NEAR, REPEAT};
-        let mut table = [[NEAR | REPEAT, 0, 0, 0]; black_hole::wormhole::network::shared::MAX_REGIONS];
+        let mut table =
+            [[NEAR | REPEAT, 0, 0, 0]; black_hole::wormhole::network::shared::MAX_REGIONS];
         table[0] = [NEAR, 0, 0, 0];
         table[1] = [FAR, 0, 0, 0];
         cuda.clone_htod(table.as_flattened())

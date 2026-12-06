@@ -13,9 +13,9 @@ use bevy::{
 };
 
 pub use black_hole::cuda;
+mod network_sky;
 #[cfg(feature = "optix")]
 mod optix;
-mod network_sky;
 mod pipeline;
 pub(crate) mod profile;
 #[cfg(test)]
@@ -700,7 +700,11 @@ fn sync_network_skies(
     let handles: Vec<_> = layout.packed.iter().map(|&i| &set.handles[i]).collect();
     if data.entries == layout.entries
         && data.packed.len() == handles.len()
-        && data.packed.iter().zip(&handles).all(|(d, &h)| d.handle.as_ref() == Some(h))
+        && data
+            .packed
+            .iter()
+            .zip(&handles)
+            .all(|(d, &h)| d.handle.as_ref() == Some(h))
     {
         return;
     }
@@ -911,7 +915,11 @@ fn cycle_skybox(
     let gamepad_pressed_a =
         active_gamepad(&gamepads).is_some_and(|gamepad| gamepad.just_pressed(GamepadButton::South));
     let network = view.is_some_and(|v| v.mode == crate::bridge::SimulationView::MouthNetwork);
-    let key = if network { KeyCode::Digit0 } else { KeyCode::KeyB };
+    let key = if network {
+        KeyCode::Digit0
+    } else {
+        KeyCode::KeyB
+    };
     if keys.just_pressed(key) || gamepad_pressed_a {
         set.current = (set.current + 1) % set.handles.len();
         active.0 = set.handles[set.current].clone();
@@ -1459,7 +1467,11 @@ mod tests {
         let handles: Vec<_> = (1..=4_u32)
             .map(|k| {
                 images.add(Image::new_fill(
-                    Extent3d { width: 2 * k, height: k, depth_or_array_layers: 1 },
+                    Extent3d {
+                        width: 2 * k,
+                        height: k,
+                        depth_or_array_layers: 1,
+                    },
                     TextureDimension::D2,
                     &[0; 16],
                     TextureFormat::Rgba32Float,
@@ -1478,7 +1490,10 @@ mod tests {
         app.insert_resource(images)
             .init_resource::<OrbitalCamera>()
             .init_resource::<NetworkSkyData>()
-            .insert_resource(SkyboxSet { handles: handles.clone(), current: 1 })
+            .insert_resource(SkyboxSet {
+                handles: handles.clone(),
+                current: 1,
+            })
             .insert_resource(view)
             .add_systems(Update, sync_network_skies);
         app.update();
@@ -1489,8 +1504,9 @@ mod tests {
         assert_eq!(data.packed[0].handle.as_ref(), Some(&handles[3]));
         assert_eq!(data.packed[0].bytes.len(), 8 * 4 * 16);
         assert!(data.labels.contains("region 2: Star Field"));
-        app.world_mut().resource_mut::<crate::bridge::BridgeView>().mode =
-            crate::bridge::SimulationView::BlackHoles;
+        app.world_mut()
+            .resource_mut::<crate::bridge::BridgeView>()
+            .mode = crate::bridge::SimulationView::BlackHoles;
         app.update();
         let data = app.world().resource::<NetworkSkyData>();
         assert!(data.packed.is_empty() && data.labels.is_empty());
@@ -1515,7 +1531,10 @@ mod tests {
             })
             .add_systems(Update, cycle_skybox);
         assert_eq!(press_once::<SkyboxSet>(&mut app, KeyCode::KeyB).current, 0);
-        assert_eq!(press_once::<SkyboxSet>(&mut app, KeyCode::Digit0).current, 1);
+        assert_eq!(
+            press_once::<SkyboxSet>(&mut app, KeyCode::Digit0).current,
+            1
+        );
     }
 
     /// The generated checker texture, built once for every test that inspects it.

@@ -54,7 +54,9 @@ pub fn sky_layout(
                 Some(slot) => offsets[slot],
                 None => {
                     let offset = layout.pixels;
-                    let size = (w as usize).checked_mul(h as usize).ok_or("sky size overflows")?;
+                    let size = (w as usize)
+                        .checked_mul(h as usize)
+                        .ok_or("sky size overflows")?;
                     layout.pixels = offset.checked_add(size).ok_or("packed skies overflow")?;
                     layout.packed.push(sky);
                     offsets.push(offset);
@@ -100,7 +102,11 @@ pub fn sky_labels(layout: &SkyLayout, regions: usize, current: usize, names: &[&
             let sky = (current + r) % names.len();
             let flags = layout.entries[r][0];
             if flags & FALLBACK != 0 {
-                format!("region {r}: {} loading, showing {} tinted", names[sky], names[current % names.len()])
+                format!(
+                    "region {r}: {} loading, showing {} tinted",
+                    names[sky],
+                    names[current % names.len()]
+                )
             } else if flags & REPEAT != 0 {
                 format!("region {r}: {} (repeated, tinted)", names[sky])
             } else {
@@ -138,7 +144,9 @@ mod tests {
         assert_eq!(layout.entries[3], [PACKED, 512, 4, 2]);
         assert_eq!(layout.packed, vec![2, 3]);
         let labels = sky_labels(&layout, 6, 0, &["a", "b", "c", "d"]);
-        assert!(labels.contains("region 2: c,") && labels.contains("region 4: a (repeated, tinted)"));
+        assert!(
+            labels.contains("region 2: c,") && labels.contains("region 4: a (repeated, tinted)")
+        );
     }
 
     #[test]
@@ -147,7 +155,10 @@ mod tests {
         let layout = sky_layout(3, 0, &sizes).unwrap();
         assert_eq!(layout.entries[2], [NEAR | FALLBACK, 0, 0, 0]);
         assert!(layout.packed.is_empty());
-        assert!(sky_labels(&layout, 3, 0, &["a", "b", "c"]).contains("region 2: c loading, showing a tinted"));
+        assert!(
+            sky_labels(&layout, 3, 0, &["a", "b", "c"])
+                .contains("region 2: c loading, showing a tinted")
+        );
     }
 
     #[test]

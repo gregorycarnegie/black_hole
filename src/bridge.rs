@@ -380,11 +380,17 @@ fn draw_bridge(
 Drag: orbit, right-drag: look, scroll/Up/Down: move",
                     view.rotating.rotating_status()
                 ),
-                SimulationView::MouthNetwork => match skies.as_ref().filter(|s| !s.labels.is_empty()) {
-                    Some(skies) => format!("{}
-Skies: {}", view.network.status(), skies.labels),
-                    None => view.network.status(),
-                },
+                SimulationView::MouthNetwork => {
+                    match skies.as_ref().filter(|s| !s.labels.is_empty()) {
+                        Some(skies) => format!(
+                            "{}
+Skies: {}",
+                            view.network.status(),
+                            skies.labels
+                        ),
+                        None => view.network.status(),
+                    }
+                }
                 _ => "Black holes".into(),
             };
         }
