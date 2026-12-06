@@ -3467,34 +3467,36 @@ fn vacuum_leg<const BAND: bool>(ray: Ray, spin: f32, inner: f32, band: f32) -> L
     let dn0 = [cos * theta_rate, angular / (e_abs * sin), -sin * theta_rate];
     let omega = sqrt64(dn0[0] * dn0[0] + dn0[1] * dn0[1] + dn0[2] * dn0[2]).max(1.0e-30);
     let h = mino / LEG_POLAR_STEPS as f64;
+    // The stage phases advance in binary64; a binary32 recurrence drifts up to 4.5e-6 rad.
     let (step_s, step_c) = sin_cos_f64(0.5 * omega * h);
-    let (step_c, step_s) = (step_c as f32, (step_s / omega) as f32);
-    let (omega2, a2_32, nz0_2) = ((omega * omega) as f32, a2 as f32, (cos * cos) as f32);
+    let step_s = step_s / omega;
+    let omega2 = omega * omega;
+    let (a2_32, nz0_2) = (a2 as f32, (cos * cos) as f32);
     let n0_32 = [n0[0] as f32, n0[1] as f32, n0[2] as f32];
     let dn0_32 = [dn0[0] as f32, dn0[1] as f32, dn0[2] as f32];
     let h32 = h as f32;
     let mut da = [0.0_f32; 3];
     let mut db = [0.0_f32; 3];
-    let (mut c0, mut s0) = (1.0_f32, 0.0_f32);
+    let (mut c0, mut s0) = (1.0_f64, 0.0_f64);
     let mut step = 0;
     while step < LEG_POLAR_STEPS {
         let (c1, s1) = (c0 * step_c - omega2 * s0 * step_s, s0 * step_c + c0 * step_s);
         let (c2, s2) = (c1 * step_c - omega2 * s1 * step_s, s1 * step_c + c1 * step_s);
-        let (ka1, kb1) = leg_polar_rates(da, db, c0, s0, n0_32, dn0_32, a2_32, nz0_2);
+        let (ka1, kb1) = leg_polar_rates(da, db, c0 as f32, s0 as f32, n0_32, dn0_32, a2_32, nz0_2);
         let (ka2, kb2) = leg_polar_rates(
             [da[0] + 0.5 * h32 * ka1[0], da[1] + 0.5 * h32 * ka1[1], da[2] + 0.5 * h32 * ka1[2]],
             [db[0] + 0.5 * h32 * kb1[0], db[1] + 0.5 * h32 * kb1[1], db[2] + 0.5 * h32 * kb1[2]],
-            c1, s1, n0_32, dn0_32, a2_32, nz0_2,
+            c1 as f32, s1 as f32, n0_32, dn0_32, a2_32, nz0_2,
         );
         let (ka3, kb3) = leg_polar_rates(
             [da[0] + 0.5 * h32 * ka2[0], da[1] + 0.5 * h32 * ka2[1], da[2] + 0.5 * h32 * ka2[2]],
             [db[0] + 0.5 * h32 * kb2[0], db[1] + 0.5 * h32 * kb2[1], db[2] + 0.5 * h32 * kb2[2]],
-            c1, s1, n0_32, dn0_32, a2_32, nz0_2,
+            c1 as f32, s1 as f32, n0_32, dn0_32, a2_32, nz0_2,
         );
         let (ka4, kb4) = leg_polar_rates(
             [da[0] + h32 * ka3[0], da[1] + h32 * ka3[1], da[2] + h32 * ka3[2]],
             [db[0] + h32 * kb3[0], db[1] + h32 * kb3[1], db[2] + h32 * kb3[2]],
-            c2, s2, n0_32, dn0_32, a2_32, nz0_2,
+            c2 as f32, s2 as f32, n0_32, dn0_32, a2_32, nz0_2,
         );
         let mut j = 0;
         while j < 3 {

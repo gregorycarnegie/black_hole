@@ -5,6 +5,8 @@
 ### Fixed
 
 - The binary32 cube root of the ISCO calculation is now `libm::cbrtf`, the same on every platform. Before, `f32::cbrt` called the platform `cbrtf`. On Windows that is the UCRT's, which is 2.6 u out, so the 2 u assumed by `Binary32Bounds.lean` (obligation F1) failed and `tests/exhaustive_binary32.rs` measured ISCO errors of 21.4 u. Windows now measures 1.0 u, 6.2 u (horizon) and 17.2 u (ISCO), the same as x86_64 Linux.
+- Vacuum legs (`separated::vacuum_leg` and the CUDA twin) carry the polar-motion phases in binary64. The binary32 phase recurrence drifted up to 4.5e-6 rad on a band leg starting near the pole, against the 1e-6 rad the proptests require.
+- `band_legs_match_the_separated_solution` no longer fails on a vortical ray (η < 0) that the band legs reject by design, leaving the renderer to integrate it.
 
 ### Added
 
