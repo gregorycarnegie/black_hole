@@ -75,7 +75,7 @@ The f64 reference finds V's maximum by a 20 000-point scan refined by bisection,
 
 The integrator is fixed-step RK4, not the adaptive DP5(4) the plan asks for (§6): the fixed step, with the L_z scaling above, keeps the null residual below 10⁻⁴ on every tested ray, and an error-controlled step has not been needed yet.
 
-Region 0 shows the near sky and region 1 the far sky. Later regions alternate between the two skies with a tint (`region_tint`), so they are distinguishable but not independent skies. The outcome view (`V`) colours each ray by its final region, dimmer per crossing.
+Region r shows skybox (current + r) mod n of the n loaded. Regions 0 and 1 use the near and far sky buffers; every other distinct sky is copied once into a packed buffer, and a per-region table holds [source | flags, pixel offset, width, height] (`src/compute/network_sky.rs`). The host refuses pixel counts, offsets and byte totals that overflow, and before upload turns any packed entry outside the buffer into a fallback (`network_sky::within`), so the kernel never reads outside it. A region past the n-th repeats a sky and a sky still loading shows the near one; both are tinted by `region_tint` and named on the status line's Skies list. `network_image_selects_region_skies_like_the_host` checks region 2's packed sky, at a non-zero offset, pixel by pixel against host traces. The outcome view (`V`) colours each ray by its final region, dimmer per crossing.
 
 ## Scenes and controls
 

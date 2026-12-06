@@ -15,6 +15,7 @@ use bevy::{
 pub use black_hole::cuda;
 #[cfg(feature = "optix")]
 mod optix;
+mod network_sky;
 mod pipeline;
 pub(crate) mod profile;
 #[cfg(test)]
@@ -102,6 +103,17 @@ pub struct SkyboxData {
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct OtherSkyboxData(pub SkyboxData);
+
+/// The mouth network's per-region sky table (see `network_sky`) and the skies packed
+/// beyond the near and far ones, held only while the network view is shown.
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct NetworkSkyData {
+    pub entries: [[u32; 4]; black_hole::wormhole::network::shared::MAX_REGIONS],
+    pub packed: Vec<SkyboxData>,
+    /// Which sky each region shows, for the status line.
+    pub labels: String,
+}
 
 /// All loaded skyboxes; main-world-only, drives the cycle-on-B-key UI.
 #[derive(Resource)]
@@ -257,6 +269,7 @@ impl Plugin for GeodesicComputePlugin {
             ExtractResourcePlugin::<SkyboxImage>::default(),
             ExtractResourcePlugin::<SkyboxData>::default(),
             ExtractResourcePlugin::<OtherSkyboxData>::default(),
+            ExtractResourcePlugin::<NetworkSkyData>::default(),
             ExtractResourcePlugin::<crate::swarm::Swarm>::default(),
         ));
 
@@ -267,6 +280,7 @@ impl Plugin for GeodesicComputePlugin {
             .init_resource::<DiskConfigUniform>()
             .init_resource::<SkyboxData>()
             .init_resource::<OtherSkyboxData>()
+            .init_resource::<NetworkSkyData>()
             .init_resource::<StillFrameCounter>()
             .init_resource::<RenderScale>();
 
@@ -289,7 +303,7 @@ impl Plugin for GeodesicComputePlugin {
                 sync_camera_uniform,
                 sync_objects_uniform,
                 sync_disk_config_uniform,
-                (sync_skybox_data, sync_other_skybox_data)
+                (sync_skybox_data, sync_other_skybox_data, sync_network_skies)
                     .chain()
                     .before(sync_camera_uniform),
             ),
@@ -639,6 +653,77 @@ fn sync_other_skybox_data(
     if update_skybox_data(handle, &images, &mut data.0) {
         cam.is_moving = true;
     }
+}
+
+/// Lay out the network's region skies and copy the packed ones, only when the layout,
+/// a sky or the view changed; outside the network view the copies are dropped.
+fn sync_network_skies(
+    view: Option<Res<crate::bridge::BridgeView>>,
+    set: Option<Res<SkyboxSet>>,
+    images: Res<Assets<Image>>,
+    mut data: ResMut<NetworkSkyData>,
+    mut cam: ResMut<OrbitalCamera>,
+) {
+    let network = view
+        .as_ref()
+        .filter(|v| v.mode == crate::bridge::SimulationView::MouthNetwork);
+    let (Some(view), Some(set)) = (network, set) else {
+        if !data.packed.is_empty() || !data.labels.is_empty() {
+            *data = NetworkSkyData::default();
+        }
+        return;
+    };
+    let sizes: Vec<_> = set
+        .handles
+        .iter()
+        .map(|h| {
+            images
+                .get(h)
+                .filter(|i| {
+                    i.data.as_ref().is_some_and(|d| {
+                        d.len() == (i.width() as usize) * (i.height() as usize) * 16
+                    })
+                })
+                .map(|i| (i.width(), i.height()))
+        })
+        .collect();
+    let regions = view.network.net.scene.regions;
+    let layout = match network_sky::sky_layout(regions, set.current, &sizes) {
+        Ok(layout) => layout,
+        Err(error) => {
+            if data.labels != error {
+                data.labels = error.to_owned();
+            }
+            return;
+        }
+    };
+    let handles: Vec<_> = layout.packed.iter().map(|&i| &set.handles[i]).collect();
+    if data.entries == layout.entries
+        && data.packed.len() == handles.len()
+        && data.packed.iter().zip(&handles).all(|(d, &h)| d.handle.as_ref() == Some(h))
+    {
+        return;
+    }
+    let mut packed = Vec::with_capacity(handles.len());
+    for &handle in &handles {
+        let mut sky = data
+            .packed
+            .iter()
+            .find(|d| d.handle.as_ref() == Some(handle))
+            .cloned()
+            .unwrap_or_default();
+        update_skybox_data(handle, &images, &mut sky);
+        if sky.handle.as_ref() != Some(handle) {
+            return; // Changed under us; the next frame retries.
+        }
+        packed.push(sky);
+    }
+    *data = NetworkSkyData {
+        entries: layout.entries,
+        packed,
+        labels: network_sky::sky_labels(&layout, regions, set.current, SKYBOX_NAMES),
+    };
+    cam.is_moving = true;
 }
 
 fn update_skybox_data(
@@ -1362,6 +1447,53 @@ mod tests {
         );
         assert_eq!(app.world().resource::<SkyboxImage>().0, handles[expected]);
         assert!(app.world().resource::<OrbitalCamera>().is_moving);
+    }
+
+    #[test]
+    fn network_skies_pack_only_the_extra_regions_and_drop_them_outside_the_view() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+        };
+        let mut images = Assets::<Image>::default();
+        let handles: Vec<_> = (1..=4_u32)
+            .map(|k| {
+                images.add(Image::new_fill(
+                    Extent3d { width: 2 * k, height: k, depth_or_array_layers: 1 },
+                    TextureDimension::D2,
+                    &[0; 16],
+                    TextureFormat::Rgba32Float,
+                    RenderAssetUsages::default(),
+                ))
+            })
+            .collect();
+        let three_ends = black_hole::wormhole::network::scenes()
+            .iter()
+            .position(|s| s.name == "Three ends")
+            .unwrap();
+        let mut view = crate::bridge::BridgeView::default();
+        view.mode = crate::bridge::SimulationView::MouthNetwork;
+        view.network = crate::network_view::NetworkView::new(three_ends);
+        let mut app = App::new();
+        app.insert_resource(images)
+            .init_resource::<OrbitalCamera>()
+            .init_resource::<NetworkSkyData>()
+            .insert_resource(SkyboxSet { handles: handles.clone(), current: 1 })
+            .insert_resource(view)
+            .add_systems(Update, sync_network_skies);
+        app.update();
+        // Regions 0, 1, 2 take skies 1, 2, 3: only sky 3 (8×4) is packed.
+        let data = app.world().resource::<NetworkSkyData>();
+        assert_eq!(data.entries[2], [network_sky::PACKED, 0, 8, 4]);
+        assert_eq!(data.packed.len(), 1);
+        assert_eq!(data.packed[0].handle.as_ref(), Some(&handles[3]));
+        assert_eq!(data.packed[0].bytes.len(), 8 * 4 * 16);
+        assert!(data.labels.contains("region 2: Star Field"));
+        app.world_mut().resource_mut::<crate::bridge::BridgeView>().mode =
+            crate::bridge::SimulationView::BlackHoles;
+        app.update();
+        let data = app.world().resource::<NetworkSkyData>();
+        assert!(data.packed.is_empty() && data.labels.is_empty());
     }
 
     #[test]

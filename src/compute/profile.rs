@@ -91,7 +91,7 @@ pub(crate) fn install(app: &mut App) {
             Some("ellis") => SimulationView::Ellis,
             Some("multi-throat") => SimulationView::MultiThroat,
             Some("rotating") => SimulationView::RotatingWormhole,
-            Some("network" | "collar" | "rotating-collar") => SimulationView::MouthNetwork,
+            Some("network" | "collar" | "rotating-collar" | "three-ends") => SimulationView::MouthNetwork,
             other => {
                 panic!(
                     "--profile-view takes ellis, multi-throat, rotating, network, collar or rotating-collar, not {other:?}"
@@ -108,6 +108,9 @@ pub(crate) fn install(app: &mut App) {
         named("Smooth collar")
     } else if args.iter().any(|arg| arg == "rotating-collar") {
         named("Rotating collar")
+    } else if args.iter().any(|arg| arg == "three-ends") {
+        // Three regions, so region 2's sky comes from the packed buffer.
+        named("Three ends")
     } else {
         0
     };

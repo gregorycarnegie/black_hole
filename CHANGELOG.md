@@ -4,6 +4,7 @@
 
 ### Added
 
+- Each network region shows its own skybox: region r takes the one r after the current, up to the four loaded, named on the status line. Skies beyond the near and far ones are packed into one GPU buffer with a validated per-region offset table; a sky still loading shows the near one tinted and says so. `--profile-view three-ends` profiles a three-region scene.
 - Network view: `G`/`B` move the selected pair's mouth in the camera's region one unit along the view or back, validated like the other edits, and `1`–`9` put the camera in region 0–8 at the scene's starting view. In the network view the skybox cycles with `0` instead of `B`.
 - Clicking a mouth in the network view selects its pair: the window point becomes the same ray the kernel traces from that pixel, and the first mouth it enters in the camera's region is picked. A drag still looks around.
 - The network view edits the selected pair's throat radius (`N`/`M`, left-stick click; a from 0.5 to 4.5 with L/a kept) and spin axis (`O`, cycling x, y, z), validated like the other edits. The status line shows both.

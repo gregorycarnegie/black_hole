@@ -7,7 +7,8 @@ use bytemuck::Zeroable;
 use cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg};
 
 use super::{
-    CameraUniform, DiskConfigUniform, GeodesicImage, ObjectsUniform, OtherSkyboxData,
+    CameraUniform, DiskConfigUniform, GeodesicImage, NetworkSkyData, ObjectsUniform,
+    OtherSkyboxData,
     RayExperiments, SkyboxData,
     cuda::shared_cuda,
     profile::{RAY_FIELDS, RayProfile, write_ray_profile},
@@ -111,6 +112,12 @@ pub struct GeodesicPipeline {
     /// The thin-shell network's descriptor, uploaded when it changes.
     network_buf: CudaSlice<u8>,
     last_network: Option<Vec<u8>>,
+    /// The network's skies beyond near and far, packed, and the handles packed.
+    sky_atlas: CudaSlice<u8>,
+    bound_atlas: Vec<Option<Handle<Image>>>,
+    /// Per region `[source | flags, pixel offset, width, height]` (`network_sky`).
+    sky_table: CudaSlice<u32>,
+    last_sky_table: Option<Vec<u32>>,
     /// Costliest-tiles-first order for the single-hole kernels (checklist P1.5).
     tile_order: Option<TileOrder>,
     swarm: SwarmDevice,
@@ -295,6 +302,10 @@ pub fn init_geodesic_pipeline(mut commands: Commands) {
         network_buf: cuda
             .alloc_zeros::<u8>(size_of::<black_hole::wormhole::network::shared::Network>()),
         last_network: None,
+        sky_atlas: cuda.alloc_zeros::<u8>(16),
+        bound_atlas: Vec::new(),
+        sky_table: cuda.alloc_zeros::<u32>(4 * black_hole::wormhole::network::shared::MAX_REGIONS),
+        last_sky_table: None,
         tile_order: None,
         swarm: SwarmDevice::new(),
         // Started on demand: OptiX reserves a 512 MB queue.
@@ -343,6 +354,7 @@ pub struct GeodesicSources<'w> {
     disk_config: Option<Res<'w, DiskConfigUniform>>,
     skybox_data: Option<Res<'w, SkyboxData>>,
     other_skybox_data: Option<Res<'w, OtherSkyboxData>>,
+    network_skies: Option<Res<'w, NetworkSkyData>>,
     swarm: Option<Res<'w, Swarm>>,
     view: Option<Res<'w, crate::bridge::BridgeView>>,
 }
@@ -496,6 +508,31 @@ pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets
             pipeline.other_sky_width = data.width;
             pipeline.other_sky_height = data.height;
             pipeline.bound_other_sky_handle = data.handle.clone();
+        }
+    }
+    if let Some(skies) = sources.network_skies {
+        let handles: Vec<_> = skies.packed.iter().map(|d| d.handle.clone()).collect();
+        if pipeline.bound_atlas != handles {
+            // Copy each sky into its slice; no packed copy is made on the host.
+            let total: usize = skies.packed.iter().map(|d| d.bytes.len()).sum();
+            let mut atlas = cuda.alloc_zeros::<u8>(total.max(16));
+            let mut at = 0;
+            for sky in &skies.packed {
+                let end = at + sky.bytes.len();
+                cuda.memcpy_htod(&sky.bytes, &mut atlas.slice_mut(at..end));
+                at = end;
+            }
+            pipeline.sky_atlas = atlas;
+            pipeline.bound_atlas = handles;
+            pipeline.last_sky_table = None;
+        }
+        let pixels = skies.packed.iter().map(|d| d.bytes.len() / 16).sum();
+        let table: Vec<u32> = super::network_sky::within(skies.entries, pixels)
+            .as_flattened()
+            .to_vec();
+        if pipeline.last_sky_table.as_ref() != Some(&table) {
+            cuda.memcpy_htod(&table, &mut pipeline.sky_table);
+            pipeline.last_sky_table = Some(table);
         }
     }
 }
@@ -732,14 +769,17 @@ fn rotating_image_selects_skies_and_directions_like_the_host() {
 fn network_image_selects_region_skies_like_the_host() {
     use black_hole::wormhole::network::{scenes, shared as net};
     let cuda = shared_cuda();
-    // Labelled skies as in the rotating test: near + → 4, − → 0.25; far + → 4, − → 0.
+    // Labelled skies as in the rotating test: near + → 4, − → 0.25; far + → 4, − → 0;
+    // region 2's packed sky + → 2, − → 0.5.
     let (sky_w, sky_h) = (64_u32, 32_u32);
-    let level = |positive: bool, far: bool| match (positive, far) {
-        (true, _) => 4.0_f32,
-        (false, false) => 0.25,
-        (false, true) => 0.0,
+    let level = |positive: bool, sky: u32| match (positive, sky) {
+        (true, 2) => 2.0_f32,
+        (false, 2) => 0.5,
+        (true, _) => 4.0,
+        (false, 0) => 0.25,
+        (false, _) => 0.0,
     };
-    let sky = |far: bool| -> Vec<[f32; 4]> {
+    let sky = |which: u32| -> Vec<[f32; 4]> {
         (0..sky_h)
             .flat_map(|j| {
                 (0..sky_w).map(move |i| {
@@ -751,16 +791,24 @@ fn network_image_selects_region_skies_like_the_host() {
                         theta.sin() * phi.sin(),
                     ];
                     [
-                        level(d[0] > 0.0, far),
-                        level(d[1] > 0.0, far),
-                        level(d[2] > 0.0, far),
+                        level(d[0] > 0.0, which),
+                        level(d[1] > 0.0, which),
+                        level(d[2] > 0.0, which),
                         1.0,
                     ]
                 })
             })
             .collect()
     };
-    let (near, far) = (cuda.clone_htod(&sky(false)), cuda.clone_htod(&sky(true)));
+    let (near, far) = (cuda.clone_htod(&sky(0)), cuda.clone_htod(&sky(1)));
+    // Region 2's sky packed after 8 unused pixels; later regions repeat the near sky.
+    use super::network_sky::{FAR, NEAR, PACKED, REPEAT};
+    let packed = cuda.clone_htod(&[vec![[9.0_f32; 4]; 8], sky(2)].concat());
+    let mut table = [[NEAR | REPEAT, 0, 0, 0]; net::MAX_REGIONS];
+    table[0] = [NEAR, 0, 0, 0];
+    table[1] = [FAR, 0, 0, 0];
+    table[2] = [PACKED, 8, sky_w, sky_h];
+    let table = cuda.clone_htod(table.as_flattened());
     let aces = |x: f32| (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
     // `region_tint` in the kernel.
     let tint = |region: u32| match region {
@@ -813,6 +861,8 @@ fn network_image_selects_region_skies_like_the_host() {
         launch.arg(&network);
         launch.arg(&near);
         launch.arg(&far);
+        launch.arg(&packed);
+        launch.arg(&table);
         launch.arg(&width);
         launch.arg(&height);
         for _ in 0..2 {
@@ -862,15 +912,14 @@ fn network_image_selects_region_skies_like_the_host() {
                     net::ESCAPED => {
                         crossed += usize::from(t.crossings > 0);
                         regions[(t.region as usize).min(2)] += 1;
-                        let far = t.region % 2 == 1;
-                        let shade = if t.region < 2 {
-                            [1.0; 3]
+                        let (which, shade) = if t.region < 3 {
+                            (t.region, [1.0; 3])
                         } else {
-                            tint(t.region).map(|x| 0.5 * (x + 1.0))
+                            (0, tint(t.region).map(|x| 0.5 * (x + 1.0)))
                         };
                         let d = t.direction;
                         (d.iter().all(|x| x.abs() > margin))
-                            .then(|| [0, 1, 2].map(|i| aces(level(d[i] > 0.0, far) * shade[i])))
+                            .then(|| [0, 1, 2].map(|i| aces(level(d[i] > 0.0, which) * shade[i])))
                     }
                     net::TRAPPED => Some([0.0; 3]),
                     _ => Some([1.0, 0.0, 1.0]),
@@ -1267,6 +1316,14 @@ fn advanced_wormhole_kernel_benchmark() {
     }
     let near = cuda.clone_htod(&[[4.0_f32, 0.0, 0.0, 1.0]]);
     let far = cuda.clone_htod(&[[0.0_f32, 0.0, 4.0, 1.0]]);
+    // Regions 0 and 1 take near and far; later ones repeat near, tinted.
+    let sky_table = {
+        use super::network_sky::{FAR, NEAR, REPEAT};
+        let mut table = [[NEAR | REPEAT, 0, 0, 0]; black_hole::wormhole::network::shared::MAX_REGIONS];
+        table[0] = [NEAR, 0, 0, 0];
+        table[1] = [FAR, 0, 0, 0];
+        cuda.clone_htod(table.as_flattened())
+    };
     let timing = Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT);
     let camera = |pos: Vec3, forward: Vec3, aspect: f32| {
         let right = forward.cross(Vec3::Y).normalize();
@@ -1364,6 +1421,8 @@ fn advanced_wormhole_kernel_benchmark() {
                 launch.arg(&network);
                 launch.arg(&near);
                 launch.arg(&far);
+                launch.arg(&near);
+                launch.arg(&sky_table);
                 launch.arg(&width);
                 launch.arg(&height);
                 for _ in 0..4 {
@@ -1716,6 +1775,8 @@ pub fn dispatch_geodesic(
         ref geometry_buf,
         ref spinning_buf,
         ref network_buf,
+        ref sky_atlas,
+        ref sky_table,
         width,
         height,
         sky_width,
@@ -1761,6 +1822,10 @@ pub fn dispatch_geodesic(
         }
         builder.arg(skybox_buf);
         builder.arg(far_sky);
+        if network {
+            builder.arg(sky_atlas);
+            builder.arg(sky_table);
+        }
         builder.arg(&width);
         builder.arg(&height);
         builder.arg(&sky_width);

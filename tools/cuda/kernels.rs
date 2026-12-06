@@ -3897,7 +3897,7 @@ fn region_tint(region: u32) -> Vec3 {
 #[cuda_device::kernel]
 pub unsafe fn bh_wormhole_network(
     out_image: *mut Vec4, cam: *const Camera, network: *const wormhole::network::shared::Network,
-    near_sky: *const Vec4, far_sky: *const Vec4,
+    near_sky: *const Vec4, far_sky: *const Vec4, packed_skies: *const Vec4, sky_table: *const u32,
     width: u32, height: u32, near_w: u32, near_h: u32, far_w: u32, far_h: u32,
     region: u32, camera_s: f32, flags: u32,
 ) {
@@ -3934,11 +3934,21 @@ pub unsafe fn bh_wormhole_network(
     } else if trace.status == net::ESCAPED {
         let d = trace.direction;
         let direction = vec3(d[0], d[1], d[2]);
+        // [source | flags, pixel offset, width, height] per region; the host checks every
+        // packed entry lies inside the packed buffer (`network_sky::within`).
+        let r = trace.region.min(net::MAX_REGIONS as u32 - 1) as usize;
+        let entry = unsafe { [*sky_table.add(4 * r), *sky_table.add(4 * r + 1), *sky_table.add(4 * r + 2), *sky_table.add(4 * r + 3)] };
         let sky = unsafe {
-            if trace.region % 2 == 1 { sample_skybox(direction, far_sky, far_w as i32, far_h as i32) }
-            else { sample_skybox(direction, near_sky, near_w as i32, near_h as i32) }
+            match entry[0] & 3 {
+                1 => sample_skybox(direction, far_sky, far_w as i32, far_h as i32),
+                2 if entry[2] > 0 && entry[3] > 0 => sample_skybox(
+                    direction, packed_skies.add(entry[1] as usize), entry[2] as i32, entry[3] as i32,
+                ),
+                _ => sample_skybox(direction, near_sky, near_w as i32, near_h as i32),
+            }
         };
-        let tint = if trace.region < 2 { vec3(1.0, 1.0, 1.0) } else { 0.5 * (region_tint(trace.region) + vec3(1.0, 1.0, 1.0)) };
+        // A repeated or still-loading sky is tinted by region so regions stay distinct.
+        let tint = if entry[0] & 12 == 0 { vec3(1.0, 1.0, 1.0) } else { 0.5 * (region_tint(trace.region) + vec3(1.0, 1.0, 1.0)) };
         tonemap(sky * tint)
     } else {
         vec3(1.0, 0.0, 1.0)

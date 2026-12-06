@@ -325,6 +325,7 @@ fn draw_bridge(
         (&BridgeAction, &Hovered, &mut Node, &mut BackgroundColor),
         Without<BlackHoleControls>,
     >,
+    skies: Option<Res<crate::compute::NetworkSkyData>>,
 ) {
     for mut panel in &mut panels {
         panel.display = if view.mode != SimulationView::BlackHoles {
@@ -379,7 +380,11 @@ fn draw_bridge(
 Drag: orbit, right-drag: look, scroll/Up/Down: move",
                     view.rotating.rotating_status()
                 ),
-                SimulationView::MouthNetwork => view.network.status(),
+                SimulationView::MouthNetwork => match skies.as_ref().filter(|s| !s.labels.is_empty()) {
+                    Some(skies) => format!("{}
+Skies: {}", view.network.status(), skies.labels),
+                    None => view.network.status(),
+                },
                 _ => "Black holes".into(),
             };
         }

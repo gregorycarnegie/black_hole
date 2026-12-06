@@ -366,8 +366,8 @@ impl NetworkView {
         format!(
             "{title}: {} | {at}{selected}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, 1-9: go to region 0-8, 0: skybox, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
-             Right-drag: look, scroll/Up/Down: walk through the mouths. Regions 0/1 show the two skies; later regions reuse them tinted.",
+             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, 1-9: go to region 0-8, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             Right-drag: look, scroll/Up/Down: walk through the mouths. Region r shows skybox (current + r), named on the Skies line; a repeated or still-loading sky is tinted. 0: next skybox.",
             scene.name,
             self.notice
                 .as_ref()
