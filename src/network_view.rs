@@ -5,11 +5,13 @@
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
-    math::{DQuat, DVec3},
+    math::{DQuat, DVec2, DVec3},
+    window::PrimaryWindow,
     prelude::*,
 };
 use black_hole::wormhole::network::{
-    NetworkError, Pair, Place, SPIN_LIMIT, Validated, scenes, shared::COLLAR,
+    NetworkError, Pair, Place, SPIN_LIMIT, Validated, reference::first_entry, scenes,
+    shared::COLLAR,
 };
 
 use crate::{
@@ -42,6 +44,14 @@ impl Observer {
             forward,
             up: right.cross(forward),
         }
+    }
+
+    /// The unit ray through the window point `cursor` of a `size` window, as
+    /// `bh_wormhole_network` builds it from the pixel there.
+    pub fn sight(&self, cursor: DVec2, size: DVec2, tan_half_fov: f64) -> DVec3 {
+        let u = (2.0 * cursor.x / size.x - 1.0) * size.x / size.y * tan_half_fov;
+        let v = (1.0 - 2.0 * cursor.y / size.y) * tan_half_fov;
+        (u * self.right() - v * self.up + self.forward).normalize()
     }
 
     pub fn right(&self) -> DVec3 {
@@ -219,6 +229,24 @@ impl NetworkView {
         });
     }
 
+    /// Select the pair of the first mouth `sight` enters in the camera's region: the
+    /// mouth seen directly, not one seen through another mouth.
+    pub fn pick(&mut self, sight: DVec3) {
+        let o = &self.observer;
+        if o.region >= COLLAR as usize {
+            self.notice = Some("pick a mouth from a flat region, not inside a collar".to_owned());
+            return;
+        }
+        let hit = first_entry(&self.net, o.region, o.position.to_array(), sight.to_array(), None);
+        match hit {
+            Some((mouth, _)) => {
+                self.selected = mouth / 2;
+                self.notice = None;
+            }
+            None => self.notice = Some("no mouth under the cursor".to_owned()),
+        }
+    }
+
     pub fn walk(&mut self, distance: f64) {
         self.notice = (!self.observer.walk(&self.net, distance))
             .then(|| "blocked: too many crossings in one step".to_owned());
@@ -289,7 +317,7 @@ impl NetworkView {
         format!(
             "{title}: {} | {at}{selected}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, Tab: next pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
              Right-drag: look, scroll/Up/Down: walk through the mouths. Regions 0/1 show the two skies; later regions reuse them tinted.",
             scene.name,
             self.notice
@@ -333,6 +361,8 @@ pub fn apply(view: &mut NetworkView, action: NetworkAction) {
 const LOOK_SPEED: f64 = 0.005;
 const GAMEPAD_TURN_SPEED: f64 = 1.8;
 const WALK_SPEED: f64 = 4.0;
+/// Largest cursor travel, in logical pixels, between press and release of a click.
+const CLICK_SLOP: f64 = 4.0;
 const TWIST: f64 = std::f64::consts::PI / 12.0;
 const SPIN_STEP: f64 = 0.05;
 /// Collar lengths L/a offered by `J`/`K`; 0 is a thin shell.
@@ -384,11 +414,27 @@ pub fn update_network_controls(
     mut view: ResMut<BridgeView>,
     cam: Res<OrbitalCamera>,
     gamepads: Query<&Gamepad>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut press: Local<Option<DVec2>>,
 ) {
     if view.mode != SimulationView::MouthNetwork {
         return;
     }
     let network = &mut view.network;
+    // A left click that barely moves picks a mouth; a drag looks around. `cam.dragging`
+    // is false for a press that began on a panel.
+    let window = windows.single().ok();
+    let cursor = window.and_then(|w| w.cursor_position()).map(|c| c.as_dvec2());
+    if mouse.just_pressed(MouseButton::Left) {
+        *press = cursor.filter(|_| cam.dragging);
+    }
+    if mouse.just_released(MouseButton::Left)
+        && let (Some(from), Some(at), Some(w)) = (press.take(), cursor, window)
+        && from.distance(at) < CLICK_SLOP
+    {
+        let size = DVec2::new(f64::from(w.width()), f64::from(w.height()));
+        network.pick(network.observer.sight(at, size, f64::from(cam.tan_half_fov())));
+    }
     if let Some(pad) = active_gamepad(&gamepads) {
         apply_gamepad(network, pad, time.delta_secs_f64());
     }
@@ -596,6 +642,33 @@ mod tests {
             assert_eq!((pair(&view).2, view.notice.as_ref()), (axis, None));
             assert!(view.status().contains(&format!("spin axis {name}")));
         }
+    }
+
+    #[test]
+    fn clicking_a_mouth_selects_its_pair() {
+        let named = |name: &str| scenes().iter().position(|s| s.name == name).unwrap();
+        let mut view = NetworkView::new(named("Three ends"));
+        let at = view.observer.position;
+        // Aim at each region-0 mouth's centre: pair 0 at x = -5, pair 1 at x = 5.
+        for (center, pair) in [(DVec3::new(5.0, 0.0, 0.0), 1), (DVec3::new(-5.0, 0.0, 0.0), 0)] {
+            view.pick((center - at).normalize());
+            assert_eq!((view.selected, view.notice.as_ref()), (pair, None));
+        }
+        // Looking away selects nothing and says so.
+        view.pick((at - DVec3::new(-5.0, 0.0, 0.0)).normalize());
+        assert_eq!(view.selected, 0);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("no mouth")));
+        // The window centre is the forward ray; the right edge turns towards `right`.
+        let o = view.observer;
+        let size = DVec2::new(800.0, 600.0);
+        assert!((o.sight(size / 2.0, size, 0.5) - o.forward).length() < 1e-12);
+        let edge = o.sight(DVec2::new(800.0, 300.0), size, 0.5);
+        assert!((edge.dot(o.right()) / edge.dot(o.forward) - 0.5 * 800.0 / 600.0).abs() < 1e-12);
+        // Inside a collar picking is refused.
+        let mut view = NetworkView::new(named("Smooth collar"));
+        view.walk(8.5);
+        view.pick(view.observer.forward);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("collar")));
     }
 
     #[test]

@@ -46,6 +46,7 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | A / S / C       | Rotating: decrease / increase j by 0.05 / next spin preset (the multi-throat keys also work there) |
 | L / Tab / Y / U / A / S / O / J / K / N / M / T / V | Network: next scene / select next pair / twist it by -15° / +15° / its spin -0.05 / +0.05 / its spin axis x → y → z / its collar length shorter / longer / its throat radius smaller / larger / turn around / ray-outcome view |
 | Up / Down, scroll, right drag | Network: walk through the mouths and collars / look around |
+| Left click | Network: select the pair of the mouth under the cursor |
 | `[` / `]`       | Decrease / increase FOV                        |
 | `-` / `=`       | Decrease / increase render scale (25 – 100 %)  |
 | Q / E           | Decrease / increase Kerr spin, or selected binary-hole spin magnitude (±0.05) |
