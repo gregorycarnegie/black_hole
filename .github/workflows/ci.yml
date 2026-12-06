@@ -101,5 +101,11 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME already exists"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+            notes="$RUNNER_TEMP/notes.md"
+            awk -v v="${GITHUB_REF_NAME#v}" '/^## /{if(f)exit; f=($2==v); next} f' CHANGELOG.md > "$notes"
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              echo "::warning::CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"
+            fi
+            # --generate-notes appends GitHub's notes (the Full Changelog link) after the section.
+            gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" --generate-notes --title "$GITHUB_REF_NAME"
           fi
