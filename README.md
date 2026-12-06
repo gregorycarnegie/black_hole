@@ -44,7 +44,7 @@ Most settings are also buttons in the on-screen **CONTROLS** panel; the polariza
 | J / T / V       | Multi-throat: jump to the next throat or equator / turn around / ray-outcome view |
 | Up / Down, right drag | Multi-throat and rotating: move along l through the throats / look around |
 | A / S / C       | Rotating: decrease / increase j by 0.05 / next spin preset (the multi-throat keys also work there) |
-| L / Tab / Y / U / A / S / J / K / T / V | Network: next scene / select next pair / twist it by -15° / +15° / its spin -0.05 / +0.05 / its collar length shorter / longer / turn around / ray-outcome view |
+| L / Tab / Y / U / A / S / O / J / K / N / M / T / V | Network: next scene / select next pair / twist it by -15° / +15° / its spin -0.05 / +0.05 / its spin axis x → y → z / its collar length shorter / longer / its throat radius smaller / larger / turn around / ray-outcome view |
 | Up / Down, scroll, right drag | Network: walk through the mouths and collars / look around |
 | `[` / `]`       | Decrease / increase FOV                        |
 | `-` / `=`       | Decrease / increase render scale (25 – 100 %)  |

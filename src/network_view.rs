@@ -197,6 +197,28 @@ impl NetworkView {
         });
     }
 
+    /// Step the selected pair's throat radius a through `RADII`, wrapping at both ends and
+    /// keeping L/a, so the join radius scales with it; refused like `length`.
+    pub fn radius(&mut self, step: isize) {
+        self.edit(|pair| {
+            let at = RADII
+                .iter()
+                .position(|&r| r >= pair.radius - 1e-9)
+                .unwrap_or(RADII.len() - 1);
+            let next = RADII[(at as isize + step).rem_euclid(RADII.len() as isize) as usize];
+            pair.length *= next / pair.radius;
+            pair.radius = next;
+        });
+    }
+
+    /// Turn the selected pair's spin axis to the next coordinate axis of end 0's region.
+    pub fn axis(&mut self) {
+        self.edit(|pair| {
+            let at = AXES.iter().position(|&a| a == pair.axis).unwrap_or(AXES.len() - 1);
+            pair.axis = AXES[(at + 1) % AXES.len()];
+        });
+    }
+
     pub fn walk(&mut self, distance: f64) {
         self.notice = (!self.observer.walk(&self.net, distance))
             .then(|| "blocked: too many crossings in one step".to_owned());
@@ -211,10 +233,16 @@ impl NetworkView {
             } else {
                 "thin shell".to_owned()
             };
+            let axis = ["x", "y", "z"]
+                .into_iter()
+                .zip(AXES)
+                .find(|&(_, a)| a == p.axis)
+                .map_or("other", |(name, _)| name);
             format!(
-                " | pair {} of {}: {join}, twist {:.0} deg",
+                " | pair {} of {}: a = {:.2}, {join}, twist {:.0} deg, spin axis {axis}",
                 self.selected,
                 scene.pairs.len(),
+                p.radius,
                 p.rotation[2].to_degrees()
             )
         });
@@ -261,7 +289,7 @@ impl NetworkView {
         format!(
             "{title}: {} | {at}{selected}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, Tab: next pair, Y/U: twist, A/S: spin, J/K: collar length, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             L: scene, Tab: next pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
              Right-drag: look, scroll/Up/Down: walk through the mouths. Regions 0/1 show the two skies; later regions reuse them tinted.",
             scene.name,
             self.notice
@@ -276,8 +304,10 @@ pub enum NetworkAction {
     Scene,
     NextPair,
     Length(isize),
+    Radius(isize),
     Twist(f64),
     Spin(f64),
+    Axis,
     Turn,
     Outcomes,
 }
@@ -291,8 +321,10 @@ pub fn apply(view: &mut NetworkView, action: NetworkAction) {
         }
         NetworkAction::NextPair => view.select_next(),
         NetworkAction::Length(step) => view.length(step),
+        NetworkAction::Radius(step) => view.radius(step),
         NetworkAction::Twist(angle) => view.twist(angle),
         NetworkAction::Spin(delta) => view.spin(delta),
+        NetworkAction::Axis => view.axis(),
         NetworkAction::Turn => view.observer.forward = -view.observer.forward,
         NetworkAction::Outcomes => view.outcomes = !view.outcomes,
     }
@@ -305,15 +337,21 @@ const TWIST: f64 = std::f64::consts::PI / 12.0;
 const SPIN_STEP: f64 = 0.05;
 /// Collar lengths L/a offered by `J`/`K`; 0 is a thin shell.
 const LENGTHS: [f64; 6] = [0.0, 0.5, 1.0, 2.0, 4.0, 8.0];
+/// Throat radii a offered by `N`/`M`, including every scene's own.
+const RADII: [f64; 6] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.5];
+/// Spin axes offered by `O`, in end 0's exterior coordinates.
+const AXES: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Controller: either stick looks, RT/LT walk forward/back, D-pad right changes the
 /// scene, RB selects the next pair, D-pad up/down twist it, D-pad left steps its spin,
-/// the right-stick click steps its collar length, LB turns around, B shows outcomes.
+/// the right-stick click steps its collar length, the left-stick click its throat
+/// radius, LB turns around, B shows outcomes.
 pub fn apply_gamepad(view: &mut NetworkView, pad: &Gamepad, dt: f64) {
     for (button, action) in [
         (GamepadButton::DPadRight, NetworkAction::Scene),
         (GamepadButton::RightTrigger, NetworkAction::NextPair),
         (GamepadButton::RightThumb, NetworkAction::Length(1)),
+        (GamepadButton::LeftThumb, NetworkAction::Radius(1)),
         (GamepadButton::DPadUp, NetworkAction::Twist(TWIST)),
         (GamepadButton::DPadDown, NetworkAction::Twist(-TWIST)),
         (GamepadButton::DPadLeft, NetworkAction::Spin(SPIN_STEP)),
@@ -359,6 +397,9 @@ pub fn update_network_controls(
         (KeyCode::Tab, NetworkAction::NextPair),
         (KeyCode::KeyJ, NetworkAction::Length(-1)),
         (KeyCode::KeyK, NetworkAction::Length(1)),
+        (KeyCode::KeyN, NetworkAction::Radius(-1)),
+        (KeyCode::KeyM, NetworkAction::Radius(1)),
+        (KeyCode::KeyO, NetworkAction::Axis),
         (KeyCode::KeyY, NetworkAction::Twist(-TWIST)),
         (KeyCode::KeyU, NetworkAction::Twist(TWIST)),
         (KeyCode::KeyA, NetworkAction::Spin(-SPIN_STEP)),
@@ -522,6 +563,39 @@ mod tests {
         let mut empty = NetworkView::new(named("No mouths"));
         apply(&mut empty, NetworkAction::NextPair);
         assert!(empty.notice.is_some());
+    }
+
+    #[test]
+    fn radius_and_axis_edits_validate() {
+        let named = |name: &str| scenes().iter().position(|s| s.name == name).unwrap();
+        let pair = |view: &NetworkView| {
+            let p = &view.net.scene.pairs[0];
+            (p.radius, p.length, p.axis)
+        };
+        // The smooth collar (a = 2, L = 4, camera at z = 12) keeps L/a = 2 and wraps.
+        let mut view = NetworkView::new(named("Smooth collar"));
+        apply(&mut view, NetworkAction::Radius(1));
+        assert_eq!((pair(&view).0, pair(&view).1), (3.0, 6.0));
+        apply(&mut view, NetworkAction::Radius(1));
+        assert_eq!((pair(&view).0, pair(&view).1), (4.5, 9.0));
+        assert!(view.status().contains("a = 4.50"));
+        apply(&mut view, NetworkAction::Radius(1));
+        assert_eq!((pair(&view).0, pair(&view).1, view.notice.as_ref()), (0.5, 1.0, None));
+        apply(&mut view, NetworkAction::Radius(-1));
+        assert_eq!(pair(&view).0, 4.5);
+        // A camera at s = -3 in the L = 4 collar refuses a = 1.5 (L = 3).
+        let mut view = NetworkView::new(named("Smooth collar"));
+        view.walk(8.5);
+        apply(&mut view, NetworkAction::Radius(-1));
+        assert_eq!(pair(&view).0, 2.0);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("collar position")));
+        // The rotating collar's axis cycles y → z → x → y.
+        let mut view = NetworkView::new(named("Rotating collar"));
+        for (axis, name) in [([0.0, 0.0, 1.0], "z"), ([1.0, 0.0, 0.0], "x"), ([0.0, 1.0, 0.0], "y")] {
+            apply(&mut view, NetworkAction::Axis);
+            assert_eq!((pair(&view).2, view.notice.as_ref()), (axis, None));
+            assert!(view.status().contains(&format!("spin axis {name}")));
+        }
     }
 
     #[test]
