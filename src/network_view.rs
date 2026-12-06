@@ -10,7 +10,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use black_hole::wormhole::network::{
-    NetworkError, Pair, Place, SPIN_LIMIT, Validated, reference::first_entry, scenes,
+    End, NetworkError, Pair, Place, SPIN_LIMIT, Scene, Validated, reference::first_entry, scenes,
     shared::COLLAR,
 };
 
@@ -142,22 +142,21 @@ impl NetworkView {
         self.notice = None;
     }
 
-    /// Apply `change` to the selected pair and keep the result only if the scene still
-    /// validates and the camera is still outside every ball and inside its collar;
-    /// otherwise keep the last valid scene and show the reason.
-    fn edit(&mut self, change: impl FnOnce(&mut Pair)) {
+    /// Apply `change` to the scene and keep the result only if it still validates and
+    /// the camera is still outside every ball and inside its collar; otherwise keep the
+    /// last valid scene and show the reason.
+    fn edit_scene(&mut self, change: impl FnOnce(&mut Scene) -> Result<(), String>) {
         let mut scene = self.net.scene.clone();
-        let Some(pair) = scene.pairs.get_mut(self.selected) else {
-            self.notice = Some("this scene has no mouths".to_owned());
+        if let Err(reason) = change(&mut scene) {
+            self.notice = Some(reason);
             return;
-        };
-        change(pair);
+        }
         let o = &self.observer;
         let collar = COLLAR as usize;
         let checked = scene.validate().and_then(|net| {
             if o.region >= collar {
-                let length = net.scene.pairs[o.region - collar].length;
-                if o.s.abs() >= length {
+                let pair = net.scene.pairs.get(o.region - collar);
+                if pair.is_none_or(|p| o.s.abs() >= p.length) {
                     return Err(NetworkError::OutOfDomain("the camera's collar position"));
                 }
             } else {
@@ -172,6 +171,127 @@ impl NetworkView {
             }
             Err(error) => self.notice = Some(error.to_string()),
         }
+    }
+
+    /// `edit_scene` for the selected pair.
+    fn edit(&mut self, change: impl FnOnce(&mut Pair)) {
+        let selected = self.selected;
+        self.edit_scene(|scene| {
+            change(
+                scene
+                    .pairs
+                    .get_mut(selected)
+                    .ok_or("this scene has no mouths")?,
+            );
+            Ok(())
+        });
+    }
+
+    /// Add a pair whose end 0 is `NEW_DISTANCE` ahead of the camera and whose end 1 is at
+    /// the same place in the next region (behind the camera if there is only one), and
+    /// select it. Refused like the other edits, and past `MAX_MOUTHS`.
+    pub fn add_pair(&mut self) {
+        let o = self.observer;
+        if o.region >= COLLAR as usize {
+            self.notice = Some("add mouths from a flat region, not inside a collar".to_owned());
+            return;
+        }
+        let regions = self.net.scene.regions;
+        let there = (o.region + 1) % regions;
+        let center = |sign: f64| (o.position + sign * NEW_DISTANCE * o.forward).to_array();
+        let far = if there == o.region {
+            center(-1.0)
+        } else {
+            center(1.0)
+        };
+        let added = self.net.scene.pairs.len();
+        self.edit_scene(|scene| {
+            scene.pairs.push(Pair {
+                ends: [
+                    End {
+                        region: o.region,
+                        center: center(1.0),
+                    },
+                    End {
+                        region: there,
+                        center: far,
+                    },
+                ],
+                radius: 1.0,
+                length: 1.0,
+                rotation: [0.0; 3],
+                spin: 0.0,
+                axis: [0.0, 1.0, 0.0],
+            });
+            Ok(())
+        });
+        if self.net.scene.pairs.len() > added {
+            self.selected = added;
+        }
+    }
+
+    /// Remove the selected pair; refused while the camera is inside a collar, whose
+    /// region number the removal could change.
+    pub fn remove_pair(&mut self) {
+        if self.observer.region >= COLLAR as usize {
+            self.notice = Some("remove mouths from a flat region, not inside a collar".to_owned());
+            return;
+        }
+        let selected = self.selected;
+        let before = self.net.scene.pairs.len();
+        self.edit_scene(|scene| {
+            if selected >= scene.pairs.len() {
+                return Err("this scene has no mouths".to_owned());
+            }
+            scene.pairs.remove(selected);
+            Ok(())
+        });
+        let pairs = self.net.scene.pairs.len();
+        if pairs < before {
+            self.selected = selected.min(pairs.saturating_sub(1));
+        }
+    }
+
+    /// Move the selected pair's end 1 to the next region where it fits, keeping its
+    /// position there.
+    pub fn reconnect(&mut self) {
+        let regions = self.net.scene.regions;
+        if regions == 1 {
+            self.notice = Some("add a region first".to_owned());
+            return;
+        }
+        for k in 1..regions {
+            self.edit(|pair| pair.ends[1].region = (pair.ends[1].region + k) % regions);
+            if self.notice.is_none() {
+                return;
+            }
+        }
+    }
+
+    /// Add a region, or remove the last one if it holds no mouth and not the camera.
+    pub fn change_regions(&mut self, step: isize) {
+        let here = self.observer.region;
+        self.edit_scene(|scene| {
+            if step > 0 {
+                scene.regions += 1;
+                return Ok(());
+            }
+            let last = scene.regions.saturating_sub(1);
+            if scene
+                .pairs
+                .iter()
+                .any(|p| p.ends.iter().any(|e| e.region == last))
+            {
+                return Err(format!("region {last} still has mouths"));
+            }
+            if here == last || scene.start.region == last {
+                return Err(format!(
+                    "region {last} holds the camera or the scene's start"
+                ));
+            }
+            scene.regions = last;
+            Ok(())
+        });
     }
 
     /// Turn the selected pair's gluing about the z axis by `angle`, keeping the camera.
@@ -350,6 +470,20 @@ impl NetworkView {
                 o.region, scene.regions, o.position.x, o.position.y, o.position.z
             )
         };
+        let edges: Vec<String> = scene
+            .pairs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let edge = format!("{}-{}", p.ends[0].region, p.ends[1].region);
+                if i == self.selected {
+                    format!("[{edge}]")
+                } else {
+                    edge
+                }
+            })
+            .collect();
+        let edges = format!(" | pairs (region-region): {}", edges.join(" "));
         let spins: Vec<String> = scene
             .pairs
             .iter()
@@ -376,9 +510,9 @@ impl NetworkView {
             )
         };
         format!(
-            "{title}: {} | {at}{selected}{}\n\
+            "{title}: {} | {at}{selected}{edges}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, 1-9: go to region 0-8, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, Ins/Del: add/remove a pair, C: reconnect its far end, PgUp/PgDn: add/remove a region, 1-9: go to region 0-8, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
              Right-drag: look, scroll/Up/Down: walk through the mouths. Region r shows skybox (current + r), named on the Skies line; a repeated or still-loading sky is tinted. 0: next skybox.",
             scene.name,
             self.notice
@@ -401,6 +535,10 @@ pub enum NetworkAction {
     Outcomes,
     Move(f64),
     Region(usize),
+    AddPair,
+    RemovePair,
+    Reconnect,
+    Regions(isize),
 }
 
 pub fn apply(view: &mut NetworkView, action: NetworkAction) {
@@ -420,6 +558,10 @@ pub fn apply(view: &mut NetworkView, action: NetworkAction) {
         NetworkAction::Outcomes => view.outcomes = !view.outcomes,
         NetworkAction::Move(distance) => view.move_mouth(distance),
         NetworkAction::Region(region) => view.enter_region(region),
+        NetworkAction::AddPair => view.add_pair(),
+        NetworkAction::RemovePair => view.remove_pair(),
+        NetworkAction::Reconnect => view.reconnect(),
+        NetworkAction::Regions(step) => view.change_regions(step),
     }
 }
 
@@ -428,6 +570,8 @@ const GAMEPAD_TURN_SPEED: f64 = 1.8;
 const WALK_SPEED: f64 = 4.0;
 /// How far `G`/`B` move a mouth.
 const MOVE_STEP: f64 = 1.0;
+/// How far ahead of the camera `Insert` puts a new pair's mouth.
+const NEW_DISTANCE: f64 = 5.0;
 /// Largest cursor travel, in logical pixels, between press and release of a click.
 const CLICK_SLOP: f64 = 4.0;
 const TWIST: f64 = std::f64::consts::PI / 12.0;
@@ -527,6 +671,11 @@ pub fn update_network_controls(
         (KeyCode::KeyV, NetworkAction::Outcomes),
         (KeyCode::KeyG, NetworkAction::Move(MOVE_STEP)),
         (KeyCode::KeyB, NetworkAction::Move(-MOVE_STEP)),
+        (KeyCode::Insert, NetworkAction::AddPair),
+        (KeyCode::Delete, NetworkAction::RemovePair),
+        (KeyCode::KeyC, NetworkAction::Reconnect),
+        (KeyCode::PageUp, NetworkAction::Regions(1)),
+        (KeyCode::PageDown, NetworkAction::Regions(-1)),
     ] {
         if keys.just_pressed(key) {
             apply(network, action);
@@ -815,6 +964,78 @@ mod tests {
                 .is_some_and(|n| n.contains("3 regions"))
         );
         assert!(orthonormal(&view.observer));
+    }
+
+    #[test]
+    fn pairs_and_regions_can_be_added_reconnected_and_removed() {
+        let named = |name: &str| scenes().iter().position(|s| s.name == name).unwrap();
+        // Single pair: regions 0 and 1, a pair at the origin, camera at z = 8 looking -z.
+        let mut view = NetworkView::new(named("Single pair"));
+        let ends = |view: &NetworkView| -> Vec<[usize; 2]> {
+            let pairs = &view.net.scene.pairs;
+            pairs
+                .iter()
+                .map(|p| [p.ends[0].region, p.ends[1].region])
+                .collect()
+        };
+        // Facing away from the pair, a new pair 5 ahead joins region 0 to region 1.
+        apply(&mut view, NetworkAction::Turn);
+        apply(&mut view, NetworkAction::AddPair);
+        assert_eq!(
+            (ends(&view), view.selected, view.notice.as_ref()),
+            (vec![[0, 1], [0, 1]], 1, None)
+        );
+        assert_eq!(view.net.scene.pairs[1].ends[0].center, [0.0, 0.0, 13.0]);
+        assert!(view.status().contains("pairs (region-region): 0-1 [0-1]"));
+        // Facing the pair, the new mouth would overlap it: refused, scene kept.
+        apply(&mut view, NetworkAction::Turn);
+        apply(&mut view, NetworkAction::AddPair);
+        assert_eq!(ends(&view).len(), 2);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("overlap")));
+        // A third region; reconnect the new pair's far end to it.
+        apply(&mut view, NetworkAction::Regions(1));
+        apply(&mut view, NetworkAction::Reconnect);
+        assert_eq!(
+            (view.net.scene.regions, ends(&view)),
+            (3, vec![[0, 1], [0, 2]])
+        );
+        // Region 2 has a mouth now, so it cannot go; once the pair is removed it can.
+        apply(&mut view, NetworkAction::Regions(-1));
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("still has mouths"))
+        );
+        apply(&mut view, NetworkAction::RemovePair);
+        assert_eq!((ends(&view), view.selected), (vec![[0, 1]], 0));
+        apply(&mut view, NetworkAction::Regions(-1));
+        assert_eq!((view.net.scene.regions, view.notice.as_ref()), (2, None));
+        // Region 1 holds pair 0's other end, and region 0 the camera.
+        apply(&mut view, NetworkAction::Regions(-1));
+        assert_eq!(view.net.scene.regions, 2);
+        apply(&mut view, NetworkAction::RemovePair);
+        apply(&mut view, NetworkAction::RemovePair);
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("no mouths"))
+        );
+        // One region: a new pair's ends sit either side of the camera.
+        apply(&mut view, NetworkAction::Regions(-1));
+        apply(&mut view, NetworkAction::AddPair);
+        assert_eq!((view.net.scene.regions, ends(&view)), (1, vec![[0, 0]]));
+        apply(&mut view, NetworkAction::Reconnect);
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|n| n.contains("add a region"))
+        );
+        // Inside a collar, adding and removing are refused.
+        let mut view = NetworkView::new(named("Smooth collar"));
+        view.walk(8.5);
+        apply(&mut view, NetworkAction::RemovePair);
+        assert!(view.notice.as_ref().is_some_and(|n| n.contains("collar")));
+        assert_eq!(view.net.scene.pairs.len(), 1);
     }
 
     #[test]
