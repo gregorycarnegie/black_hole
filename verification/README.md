@@ -101,8 +101,8 @@ metric, the pole-free reduced solver, its exact classification, and the
 The [network notes](network.md) cover the flat regions glued at spherical
 mouths by thin shells or smooth, optionally rotating, collars, the binary32
 event tests and collar integration, the end decision and trapped rays of
-rotating collars, and the `Network.lean`, `Collar.lean` and `NetworkFixture.lean`
-proofs (obligations MN1–MN4).
+rotating collars, and the `Network.lean`, `Collar.lean`, `NetworkFixture.lean` and
+`NetworkTransfer.lean` proofs (obligations MN1–MN5).
 
 All lengths below are in gravitational radii, with G = c = M = 1. Theorems state
 their hypotheses explicitly; they do not establish that every runtime input

@@ -61,6 +61,7 @@ public import BlackHole.KerrVacuum
 public import BlackHole.AdaptiveStep
 public import BlackHole.RadialRK4
 public import BlackHole.Transport
+public import BlackHole.NetworkTransfer
 public import BlackHole.Hamiltonian
 public import BlackHole.Binary32Bounds
 public import BlackHole.Units

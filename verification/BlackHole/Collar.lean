@@ -96,8 +96,9 @@ theorem curvature_pos (L s : ℝ) (hL : 0 < L) (hs : s^2 < L^2) : 0 < curvature 
   rw [this]; apply div_pos <;> [linarith; positivity]
 
 /-- For ds² = -dt² + ds² + R² dΩ² and a radial null vector k with unit energy, the
-    Einstein tensor gives G(k, k) = -2R''/R (quoted, not derived here). Inside the collar it
-    is negative: the null energy condition fails, and the collar needs exotic matter. -/
+    Einstein tensor gives G(k, k) = -2R''/R (quoted here; `NetworkTransfer.collar_radial_ricci`
+    derives it from the metric's curvature). Inside the collar it is negative: the null energy
+    condition fails, and the collar needs exotic matter. -/
 def radialNullEnergy (R R'' : ℝ) : ℝ := -2 * R'' / R
 
 theorem null_energy_violated (a L s : ℝ) (ha : 0 < a) (hL : 0 < L) (hs : s^2 < L^2) :
