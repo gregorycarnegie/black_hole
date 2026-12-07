@@ -88,13 +88,28 @@ fn integrate(spin: f64, pos: [f64; 3], p: [f64; 4]) -> Option<[f64; 11]> {
         }
         let k1 = kerr.phase_rhs(s);
         let speed = k1[..3].iter().map(|x| x * x).sum::<f64>().sqrt();
-        let h = 0.002 * (r - horizon).min(r) / speed;
+        // 0.002 left 5e-6 r of truncation error on rays that wind near the photon orbit
+        // (the saved regression case, periapsis 2.94), above the 1e-6 r tolerance.
+        let h = 0.001 * (r - horizon).min(r) / speed;
         let k2 = kerr.phase_rhs(add(s, k1, 0.5 * h));
         let k3 = kerr.phase_rhs(add(s, k2, 0.5 * h));
         let k4 = kerr.phase_rhs(add(s, k3, h));
         s = std::array::from_fn(|i| s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
     }
     None
+}
+
+/// The smallest gap between real roots of the radial quartic, relative to the larger: near
+/// 0 the ray winds close to a photon orbit, which amplifies any f64 error in either solution.
+fn root_gap(spin: f64, pos: [f64; 3], p: [f64; 4]) -> f64 {
+    let st = setup(spin, pos, p).unwrap();
+    let scale = 1.0 + st.lambda.abs() + st.eta.abs().sqrt();
+    split_roots(Quartic::new(spin, st.lambda, st.eta).roots(), scale).map_or(0.0, |(reals, _)| {
+        reals
+            .windows(2)
+            .map(|w| (w[1] - w[0]) / w[1].abs().max(1.0))
+            .fold(f64::INFINITY, f64::min)
+    })
 }
 
 pub(super) fn angle(u: [f64; 3], v: [f64; 3]) -> f64 {
@@ -181,13 +196,16 @@ proptest! {
                 prop_assert!(drift < 1.0e-8, "Carter constant drifts by {drift}");
                 prop_assert!((k.angular - start.angular).abs() < 1.0e-9 * start.angular.abs().max(1.0));
                 let r = kerr.radius(x);
+                // Ordinary rays agree to ~1e-13; a near-critical one (the saved case, gap
+                // 1.7e-4) only to its conditioning floor, ~5e-7 in direction at any RK4 step.
+                let turn_tolerance = if root_gap(spin, pos, p) < 1.0e-2 { 1.0e-6 } else { 1.0e-8 };
                 for method in [Method::Elliptic, Method::Quadrature] {
                     match propagate(spin, pos, p, r, method) {
                         Ok(Outcome::Arrived { position, momentum }) => {
                             let gap = (0..3).map(|i| (position[i] - x[i]).abs()).fold(0.0, f64::max);
                             prop_assert!(gap < 1.0e-6 * r, "{method:?}: {position:?} against {x:?}");
                             let turn = angle(direction(spin, position, momentum), direction(spin, x, pe));
-                            prop_assert!(turn < 1.0e-8, "{method:?}: directions differ by {turn}");
+                            prop_assert!(turn < turn_tolerance, "{method:?}: directions differ by {turn}");
                         }
                         Err(Unresolved::Unsupported | Unresolved::Critical) => {}
                         other => prop_assert!(false, "{method:?}: numeric escape, analytic {other:?}"),

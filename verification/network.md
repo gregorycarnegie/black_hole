@@ -90,6 +90,7 @@ Tests (`glow_tests.rs`, and the GPU test `network_cuda_glow_matches_host`):
 - Rotating collars glow but report no polarization.
 - 1000 random rays in every scene: the glow never changes the ray, intensities are finite and nonnegative, and the degree is at most 0.6.
 - On the GPU, 12 696 rays (6 650 glowing) agree with the host within 8.4·10⁻⁶.
+- In `network_image_selects_region_skies_like_the_host`, the kernel's pixels match host colours within 2·10⁻³ in the smooth and rotating collars, with the glow on over labelled skies and in the polarization-angle view: 6 864 glowing, 1 960 polarized and 1 992 grey pixels. Raising the host's glow factor from 0.2 to 0.25 fails it.
 
 With the glow off the collar loop has no glow branch (a const-generic copy). `advanced_wormhole_kernel_benchmark` against the previous kernel, in the same session, measured static collars +0.6–1.7%, rotating collars unchanged and flat scenes about +3 µs at 1920×1080 for e1.
 

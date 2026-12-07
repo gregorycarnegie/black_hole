@@ -823,17 +823,26 @@ fn network_image_selects_region_skies_like_the_host() {
     let margin = 0.08_f32.sin();
     let (width, height) = (96_u32, 72_u32);
     let (mut checked, mut crossed, mut regions, mut mismatched) = (0, 0, [0; 3], 0);
-    // (scene, flags): the single pair and three ends with skies, the cycle's outcomes.
-    // Then the smooth and rotating collars and the three collar ends, with skies and outcomes.
-    for (index, flags) in [
-        (0, 0_u32),
-        (1, 0),
-        (1, 2),
-        (3, 2),
-        (6, 0),
-        (8, 2),
-        (9, 0),
-        (10, 2),
+    // Pixels with glow, and polarized or unmeasured (grey) ones in the polarization view.
+    let (mut glowing, mut hued, mut grey) = (0, 0, 0);
+    let glow_time = 1.5_f32;
+    // (scene, flags, polarization view): the single pair and three ends with skies, the
+    // cycle's outcomes. Then the smooth and rotating collars and the three collar ends, with
+    // skies and outcomes, and the smooth and rotating collars' glow over the sky and in the
+    // polarization-angle view.
+    for (index, flags, view) in [
+        (0, 0_u32, 0_u32),
+        (1, 0, 0),
+        (1, 2, 0),
+        (3, 2, 0),
+        (6, 0, 0),
+        (8, 2, 0),
+        (9, 0, 0),
+        (10, 2, 0),
+        (6, 1, 0),
+        (9, 1, 0),
+        (6, 1, 2),
+        (9, 1, 2),
     ] {
         let scene = &scenes()[index];
         let g = scene.validate().unwrap();
@@ -850,6 +859,7 @@ fn network_image_selects_region_skies_like_the_host() {
             forward: forward.into(),
             aspect: 4.0 / 3.0,
             tan_half_fov: (60.0_f32.to_radians() * 0.5).tan(),
+            polarization_view: view,
             ..GpuCameraUniform::zeroed()
         };
         let cam = cuda.clone_htod(bytemuck::bytes_of(&camera));
@@ -870,7 +880,7 @@ fn network_image_selects_region_skies_like_the_host() {
         }
         launch.arg(&region);
         launch.arg(&0.0_f32);
-        launch.arg(&0.0_f32);
+        launch.arg(&glow_time);
         launch.arg(&flags);
         unsafe {
             launch
@@ -886,6 +896,15 @@ fn network_image_selects_region_skies_like_the_host() {
                     * camera.tan_half_fov;
                 let v = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * camera.tan_half_fov;
                 let sight = (u * right - v * up + forward).normalize();
+                let e1 = (right - right.dot(sight) * sight).normalize();
+                let glow = if flags & 1 != 0 {
+                    net::Glow {
+                        time: glow_time,
+                        basis: e1.into(),
+                    }
+                } else {
+                    net::Glow::OFF
+                };
                 let t = g.gpu.trace(
                     region,
                     pos.into(),
@@ -893,10 +912,13 @@ fn network_image_selects_region_skies_like_the_host() {
                     0.0,
                     net::MAX_CROSSINGS,
                     f32::INFINITY,
-                    net::Glow::OFF,
+                    glow,
                     f32::sqrt,
                     f32::sin_cos,
                 );
+                let [i0, q, u_] = t.stokes;
+                let glow_color = [1.0, 0.45, 0.12].map(|c| 0.2 * i0 * c);
+                glowing += usize::from(i0 > 1e-3);
                 let expected = match t.status {
                     _ if flags & 2 != 0 => Some(match t.status {
                         net::ESCAPED => {
@@ -910,6 +932,25 @@ fn network_image_selects_region_skies_like_the_host() {
                         net::TRAPPED => [0.1, 0.85, 0.3],
                         _ => [1.0; 3],
                     }),
+                    // `polarization_color` with view 2 (angle as hue), grey if unmeasured.
+                    net::ESCAPED | net::TRAPPED if view != 0 => Some(if i0 <= 1e-8 {
+                        [0.0; 3]
+                    } else if !t.polarized {
+                        grey += 1;
+                        [0.3; 3]
+                    } else {
+                        let pol = [(q / i0).clamp(-1.0, 1.0), (u_ / i0).clamp(-1.0, 1.0)];
+                        let rho = pol[0].hypot(pol[1]);
+                        if rho == 0.0 {
+                            [0.0; 3]
+                        } else {
+                            hued += usize::from(rho > 0.05);
+                            let (x, y) = (pol[0] / rho, pol[1] / rho);
+                            let root3 = 3.0_f32.sqrt() / 2.0;
+                            [x, -0.5 * x + root3 * y, -0.5 * x - root3 * y]
+                                .map(|h| (0.5 + 0.5 * h) * rho.min(1.0))
+                        }
+                    }),
                     net::ESCAPED => {
                         crossed += usize::from(t.crossings > 0);
                         regions[(t.region as usize).min(2)] += 1;
@@ -919,10 +960,12 @@ fn network_image_selects_region_skies_like_the_host() {
                             (0, tint(t.region).map(|x| 0.5 * (x + 1.0)))
                         };
                         let d = t.direction;
-                        (d.iter().all(|x| x.abs() > margin))
-                            .then(|| [0, 1, 2].map(|i| aces(level(d[i] > 0.0, which) * shade[i])))
+                        (d.iter().all(|x| x.abs() > margin)).then(|| {
+                            [0, 1, 2]
+                                .map(|i| aces(level(d[i] > 0.0, which) * shade[i] + glow_color[i]))
+                        })
                     }
-                    net::TRAPPED => Some([0.0; 3]),
+                    net::TRAPPED => Some(glow_color.map(aces)),
                     _ => Some([1.0, 0.0, 1.0]),
                 };
                 let Some(expected) = expected else { continue };
@@ -941,9 +984,10 @@ fn network_image_selects_region_skies_like_the_host() {
         }
     }
     println!(
-        "{checked} pixels checked, {crossed} crossed, regions {regions:?}, {mismatched} mismatched"
+        "{checked} pixels checked, {crossed} crossed, regions {regions:?}, {mismatched} mismatched; glow in {glowing}, {hued} polarized, {grey} unmeasured"
     );
     assert!(crossed > 0 && regions.iter().all(|&n| n > 0));
+    assert!(glowing > 1000 && hued > 100 && grey > 100);
 }
 
 #[cfg(test)]
