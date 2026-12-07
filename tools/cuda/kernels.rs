@@ -3893,8 +3893,9 @@ fn region_tint(region: u32) -> Vec3 {
 /// position in region `region` with its frame, or for `region = COLLAR + pair` the unit n
 /// inside that collar at coordinate `camera_s`, the frame in collar coordinates. Region 0
 /// shows `near_sky`, region 1 `far_sky`, and further regions alternate between them,
-/// tinted by `region_tint`. `flags`: bit 0 collar glow seen at `glow_time`, bit 1 ray-outcome
-/// view.
+/// tinted by `region_tint`. A ray that meets a marker shows its lit checkerboard
+/// (`Network::marker_color`). `flags`: bit 0 collar glow seen at `glow_time`, bit 1
+/// ray-outcome view.
 #[cuda_device::kernel]
 pub unsafe fn bh_wormhole_network(
     out_image: *mut Vec4, cam: *const Camera, network: *const wormhole::network::shared::Network,
@@ -3919,6 +3920,12 @@ pub unsafe fn bh_wormhole_network(
         f32::INFINITY, glow, sqrt, |a| { let v = sincos(a); (v.x, v.y) },
     );
     let glow_color = 0.2 * trace.stokes[0] * vec3(1.0, 0.45, 0.12);
+    let marker = if trace.status == net::HIT {
+        let c = network.marker_color(trace.marker, trace.position, sqrt);
+        vec3(c[0], c[1], c[2])
+    } else {
+        vec3(0.0, 0.0, 0.0)
+    };
     let output = if cam.debug_heatmap != 0 {
         // Collar RK4 steps; thin-shell crossings cost none.
         heatmap_color((trace.steps as f32 / 2000.0).min(1.0))
@@ -3931,9 +3938,12 @@ pub unsafe fn bh_wormhole_network(
             net::UNRESOLVED_BUDGET => vec3(1.0, 0.25, 0.0),
             net::UNRESOLVED_NUMERICAL => vec3(1.0, 1.0, 0.0),
             net::TRAPPED => vec3(0.1, 0.85, 0.3),
+            net::HIT => marker,
             _ => vec3(1.0, 1.0, 1.0),
         }
-    } else if cam.polarization_view != 0 && (trace.status == net::ESCAPED || trace.status == net::TRAPPED) {
+    } else if cam.polarization_view != 0
+        && (trace.status == net::ESCAPED || trace.status == net::TRAPPED || trace.status == net::HIT)
+    {
         // Only the glow is polarized; a rotating collar's light carries no measured basis.
         if trace.polarized {
             polarization_color(vec4(trace.stokes[0], trace.stokes[1], trace.stokes[2], 0.0), cam)
@@ -3943,6 +3953,8 @@ pub unsafe fn bh_wormhole_network(
     } else if trace.status == net::TRAPPED {
         // No sky reaches a ray confined to a rotating collar; only the collar's own glow.
         tonemap(glow_color)
+    } else if trace.status == net::HIT {
+        tonemap(2.5 * marker + glow_color)
     } else if trace.status == net::ESCAPED {
         let d = trace.direction;
         let direction = vec3(d[0], d[1], d[2]);

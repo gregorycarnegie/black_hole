@@ -96,6 +96,10 @@ With the glow off the collar loop has no glow branch (a const-generic copy). `ad
 
 ## Scenes and controls
 
+The view opens on the smooth collar, whose curved throat lenses; a thin shell's exterior is exactly flat, so its mouth is a sharp disc holding the whole other sky, compressed toward the rim like a mirror ball.
+
+Around every mouth the renderer places four checkered marker spheres, in its own region at 1.7 r_join along ±x (red, yellow) and ±y (green, blue), of radius 0.3 r_join, each kept only if it clears every ball and earlier marker by a tenth of the sum of radii (`Validated::render_descriptor`). They are opaque test objects with no gravity, there for parallax: seen through a mouth they sit at real depth behind the partner, on the straight continuation of the ray (`markers_behind_a_thin_shell_lie_on_the_continued_ray`). A ray that meets one first stops with status `HIT`; rays that miss them are traced exactly as without them (proptest, 1000 rays over every scene), and the GPU image matches the host shading on 1 248 marker pixels. The camera walk and mouse picking ignore them.
+
 `L` cycles the deterministic scenes of the plan (§4.4):
 
 | Scene | Regions | Mouths |
@@ -122,7 +126,7 @@ The f64 reference (`src/wormhole/network/reference.rs`) shares no code with the 
 
 | Check | Result (RTX 4090, driver 621.01) |
 |---|---|
-| Descriptor layout | `Mouth` 112 B, `Network` 1808 B, no padding; ABI version 3 |
+| Descriptor layout | `Mouth` 112 B, `Marker` 32 B, `Network` 2832 B, no padding; ABI version 4 |
 | Every scene validates; maps orthogonal, det -1, partners exact transposes | yes |
 | Hand-computed scenes (central ray, oblique crossing, three ends, handle, cycle budget, earliest event, no mouths) | exact distances and regions to ≤ 1e-5 |
 | Grazing and on-sphere rays | flagged, or crossing only when pointing inwards |

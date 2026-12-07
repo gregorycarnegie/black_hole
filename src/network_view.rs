@@ -112,8 +112,14 @@ pub struct NetworkView {
 }
 
 impl Default for NetworkView {
+    /// The smooth collar: its curved throat lenses, unlike a thin shell's flat exterior.
     fn default() -> Self {
-        Self::new(0)
+        Self::new(
+            scenes()
+                .iter()
+                .position(|s| s.name == "Smooth collar")
+                .expect("the smooth collar scene exists"),
+        )
     }
 }
 
@@ -516,7 +522,7 @@ impl NetworkView {
             "{title}: {} | {at}{selected}{edges}{}\n\
              {model} The camera is moved by hand.\n\
              L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, Ins/Del: add/remove a pair, C: reconnect its far end, PgUp/PgDn: add/remove a region, 1-9: go to region 0-8, T: turn, D: collar glow (flashes every 8; polarization views show its polarization, grey where a rotating collar leaves it unmeasured), V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
-             Right-drag: look, scroll/Up/Down: walk through the mouths. Region r shows skybox (current + r), named on the Skies line; a repeated or still-loading sky is tinted. 0: next skybox.",
+             Right-drag: look, scroll/Up/Down: walk through the mouths. The checkered spheres around each mouth are opaque test objects (no gravity), placed for parallax. Region r shows skybox (current + r), named on the Skies line; a repeated or still-loading sky is tinted. 0: next skybox.",
             scene.name,
             self.notice
                 .as_ref()
@@ -731,6 +737,11 @@ mod tests {
             .iter()
             .all(|v| v.is_finite() && (v.length() - 1.0).abs() < 1e-12)
             && o.forward.dot(o.up).abs() < 1e-12
+    }
+
+    #[test]
+    fn the_default_scene_is_the_smooth_collar() {
+        assert_eq!(NetworkView::default().net.scene.name, "Smooth collar");
     }
 
     #[test]

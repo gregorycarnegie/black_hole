@@ -52,6 +52,11 @@
 // ray's orbital plane keeps its components along the plane's normal b and along b × v
 // (`verification/network.md`). Frame dragging breaks that symmetry, so a ray that crosses
 // a rotating collar with the glow on reports `polarized = false`.
+//
+// Markers are opaque test spheres in the flat regions, placed by the host around the mouths
+// so the far side of a mouth shows parallax. They are a rendering aid with no stress-energy
+// and no effect on the geometry: a ray that meets one before any mouth stops with `HIT`.
+// Validation keeps them clear of every ball, and a ray starting inside one ignores it.
 
 use super::super::rotating::shared::{cross, dot};
 
@@ -61,8 +66,10 @@ pub const MAX_MOUTHS: usize = 16;
 pub const MAX_CROSSINGS: u32 = 32;
 /// Collar RK4 steps per ray before giving up with `UNRESOLVED_BUDGET`.
 pub const MAX_STEPS: u32 = 65_536;
+/// Marker spheres per network.
+pub const MAX_MARKERS: usize = 32;
 /// Layout version of `Network`, the first header word.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 /// No mouth: the ray reaches its region's sky.
 pub const NONE: u32 = u32::MAX;
 /// Region codes from `COLLAR` up place a point inside the collar of pair `code - COLLAR`.
@@ -87,6 +94,8 @@ pub const UNRESOLVED_NUMERICAL: u32 = 6;
 pub const REACHED: u32 = 7;
 /// A ray inside a rotating collar with V > 1 on both sides: it never leaves.
 pub const TRAPPED: u32 = 8;
+/// The ray meets a marker sphere, `Trace::marker`, at `Trace::position`.
+pub const HIT: u32 = 9;
 
 /// Relative rounding allowance of the event tests, a few binary32 ulps.
 const ROUNDING: f32 = 8.0 * f32::EPSILON;
@@ -120,13 +129,25 @@ pub struct Mouth {
     pub axis: [f32; 4],
 }
 
-/// A host-validated network (1808 bytes, no padding).
+/// An opaque test sphere in a flat region (32 bytes, no padding).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// Centre (x, y, z) and radius.
+    pub sphere: [f32; 4],
+    /// Linear RGB albedo.
+    pub color: [f32; 3],
+    pub region: u32,
+}
+
+/// A host-validated network (2832 bytes, no padding).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Network {
-    /// [ABI_VERSION, regions, mouths, 0].
+    /// [ABI_VERSION, regions, mouths, markers].
     pub header: [u32; 4],
     pub mouths: [Mouth; MAX_MOUTHS],
+    pub markers: [Marker; MAX_MARKERS],
 }
 
 /// The first mouth a ray enters, at distance `s`.
@@ -222,6 +243,8 @@ pub struct Trace {
     pub basis: [f32; 3],
     /// Whether Q and U are known: false once a glowing ray crosses a rotating collar.
     pub polarized: bool,
+    /// The marker met, for `HIT`, else `NONE`.
+    pub marker: u32,
 }
 
 impl Mouth {
@@ -569,37 +592,44 @@ impl Mouth {
     /// near-tangent line, `INVALID` when X is inside the ball.
     #[inline(always)]
     pub fn entry(&self, x: [f32; 3], d: [f32; 3], sqrt: impl Fn(f32) -> f32) -> (u32, f32) {
-        let a = self.sphere[3];
-        let m = [
-            x[0] - self.sphere[0],
-            x[1] - self.sphere[1],
-            x[2] - self.sphere[2],
-        ];
-        let b = dot(m, d);
-        let mm = dot(m, m);
-        let c = mm - a * a;
-        let scale = sqrt(mm) + a;
-        if c < -ROUNDING * scale * scale {
-            return (INVALID, 0.0);
-        }
-        // Moving away or along the surface: both roots are behind (or at) X.
-        if b >= 0.0 {
-            return (ESCAPED, f32::INFINITY);
-        }
-        // Distance from the centre to the line, without the cancellation of B² - C.
-        let perp = [m[0] - b * d[0], m[1] - b * d[1], m[2] - b * d[2]];
-        let h = sqrt(dot(perp, perp));
-        let gap = a - h;
-        if gap <= -ROUNDING * scale {
-            return (ESCAPED, f32::INFINITY);
-        }
-        if gap <= ROUNDING * scale {
-            return (UNRESOLVED_EVENT, 0.0);
-        }
-        // The near root -B - √(B² - C) = C / (-B + √(B² - C)), with B² - C = (a - h)(a + h).
-        let root = sqrt(gap * (a + h));
-        (ESCAPED, (c / (root - b)).max(0.0))
+        sphere_entry(self.sphere, x, d, sqrt)
     }
+}
+
+/// `Mouth::entry` for the sphere (centre, radius).
+#[inline(always)]
+pub fn sphere_entry(
+    sphere: [f32; 4],
+    x: [f32; 3],
+    d: [f32; 3],
+    sqrt: impl Fn(f32) -> f32,
+) -> (u32, f32) {
+    let a = sphere[3];
+    let m = [x[0] - sphere[0], x[1] - sphere[1], x[2] - sphere[2]];
+    let b = dot(m, d);
+    let mm = dot(m, m);
+    let c = mm - a * a;
+    let scale = sqrt(mm) + a;
+    if c < -ROUNDING * scale * scale {
+        return (INVALID, 0.0);
+    }
+    // Moving away or along the surface: both roots are behind (or at) X.
+    if b >= 0.0 {
+        return (ESCAPED, f32::INFINITY);
+    }
+    // Distance from the centre to the line, without the cancellation of B² - C.
+    let perp = [m[0] - b * d[0], m[1] - b * d[1], m[2] - b * d[2]];
+    let h = sqrt(dot(perp, perp));
+    let gap = a - h;
+    if gap <= -ROUNDING * scale {
+        return (ESCAPED, f32::INFINITY);
+    }
+    if gap <= ROUNDING * scale {
+        return (UNRESOLVED_EVENT, 0.0);
+    }
+    // The near root -B - √(B² - C) = C / (-B + √(B² - C)), with B² - C = (a - h)(a + h).
+    let root = sqrt(gap * (a + h));
+    (ESCAPED, (c / (root - b)).max(0.0))
 }
 
 /// v - 2 (v·n) n.
@@ -670,6 +700,53 @@ impl Network {
             best.status = UNRESOLVED_EVENT;
         }
         best
+    }
+
+    #[inline(always)]
+    pub fn marker_count(&self) -> u32 {
+        self.header[3]
+    }
+
+    /// The nearest marker of `region` that the ray X + s d enters, and s (infinite for
+    /// none). A start inside a marker, or a near-tangent line, does not count as a hit.
+    #[inline(always)]
+    pub fn first_marker(
+        &self,
+        region: u32,
+        x: [f32; 3],
+        d: [f32; 3],
+        sqrt: impl Fn(f32) -> f32 + Copy,
+    ) -> (u32, f32) {
+        let mut best = (NONE, f32::INFINITY);
+        #[allow(clippy::needless_range_loop)] // plain indexing for the CUDA build
+        for i in 0..(self.marker_count() as usize).min(MAX_MARKERS) {
+            let m = &self.markers[i];
+            if m.region != region {
+                continue;
+            }
+            let (status, s) = sphere_entry(m.sphere, x, d, sqrt);
+            if status == ESCAPED && s < best.1 {
+                best = (i as u32, s);
+            }
+        }
+        best
+    }
+
+    /// Shaded colour of `marker` at the point x on it: a lit checkerboard of its albedo,
+    /// fixed to the sphere, so its turning and the parallax behind a mouth show.
+    #[inline(always)]
+    pub fn marker_color(&self, marker: u32, x: [f32; 3], sqrt: impl Fn(f32) -> f32) -> [f32; 3] {
+        let m = &self.markers[(marker as usize).min(MAX_MARKERS - 1)];
+        let n = normalized(
+            [x[0] - m.sphere[0], x[1] - m.sphere[1], x[2] - m.sphere[2]],
+            sqrt,
+        );
+        let light = 0.36 * n[0] + 0.8 * n[1] + 0.48 * n[2];
+        // n ≥ -1, so 2.5 n + 3 > 0 and truncation is floor.
+        let cells =
+            (2.5 * n[0] + 3.0) as i32 + (2.5 * n[1] + 3.0) as i32 + (2.5 * n[2] + 3.0) as i32;
+        let shade = (0.3 + 0.7 * light.max(0.0)) * if cells % 2 == 0 { 1.0 } else { 0.45 };
+        [m.color[0] * shade, m.color[1] * shade, m.color[2] * shade]
     }
 
     /// Enter `mouth` at the point x on its sphere along d: the collar's n and v.
@@ -789,6 +866,7 @@ impl Network {
             stokes: [0.0; 3],
             basis: glow.basis,
             polarized: true,
+            marker: NONE,
         };
         let glowing = glow.time.is_finite();
         let length = sqrt(dot(d, d));
@@ -929,6 +1007,16 @@ impl Network {
                 return out;
             }
             let left = max_distance - out.distance;
+            let (marker, at) = self.first_marker(out.region, out.position, out.direction, sqrt);
+            if at < event.s && at <= left {
+                let (p, d) = (out.position, out.direction);
+                out.position = [p[0] + at * d[0], p[1] + at * d[1], p[2] + at * d[2]];
+                out.distance += at;
+                out.time -= at;
+                out.marker = marker;
+                out.status = HIT;
+                return out;
+            }
             if event.mouth == NONE || event.s > left {
                 if left < f32::INFINITY {
                     let (p, d) = (out.position, out.direction);

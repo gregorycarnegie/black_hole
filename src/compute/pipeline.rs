@@ -446,7 +446,8 @@ pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets
         .as_ref()
         .filter(|view| view.mode == crate::bridge::SimulationView::MouthNetwork)
     {
-        let bytes = bytemuck::bytes_of(&view.network.net.gpu);
+        let descriptor = view.network.net.render_descriptor();
+        let bytes = bytemuck::bytes_of(&descriptor);
         if pipeline.last_network.as_deref() != Some(bytes) {
             cuda.memcpy_htod(bytes, &mut pipeline.network_buf);
             pipeline.last_network = Some(bytes.to_vec());
@@ -824,29 +825,38 @@ fn network_image_selects_region_skies_like_the_host() {
     let (width, height) = (96_u32, 72_u32);
     let (mut checked, mut crossed, mut regions, mut mismatched) = (0, 0, [0; 3], 0);
     // Pixels with glow, and polarized or unmeasured (grey) ones in the polarization view.
-    let (mut glowing, mut hued, mut grey) = (0, 0, 0);
+    let (mut glowing, mut hued, mut grey, mut hits) = (0, 0, 0, 0);
     let glow_time = 1.5_f32;
     // (scene, flags, polarization view): the single pair and three ends with skies, the
     // cycle's outcomes. Then the smooth and rotating collars and the three collar ends, with
     // skies and outcomes, and the smooth and rotating collars' glow over the sky and in the
-    // polarization-angle view.
-    for (index, flags, view) in [
-        (0, 0_u32, 0_u32),
-        (1, 0, 0),
-        (1, 2, 0),
-        (3, 2, 0),
-        (6, 0, 0),
-        (8, 2, 0),
-        (9, 0, 0),
-        (10, 2, 0),
-        (6, 1, 0),
-        (9, 1, 0),
-        (6, 1, 2),
-        (9, 1, 2),
+    // polarization-angle view. Last, with the render descriptor's markers: the single pair,
+    // the smooth collar with glow, and its outcomes.
+    for (index, flags, view, markers) in [
+        (0, 0_u32, 0_u32, false),
+        (1, 0, 0, false),
+        (1, 2, 0, false),
+        (3, 2, 0, false),
+        (6, 0, 0, false),
+        (8, 2, 0, false),
+        (9, 0, 0, false),
+        (10, 2, 0, false),
+        (6, 1, 0, false),
+        (9, 1, 0, false),
+        (6, 1, 2, false),
+        (9, 1, 2, false),
+        (0, 0, 0, true),
+        (6, 1, 0, true),
+        (6, 2, 0, true),
     ] {
         let scene = &scenes()[index];
         let g = scene.validate().unwrap();
-        let network = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
+        let gpu = if markers {
+            g.render_descriptor()
+        } else {
+            g.gpu
+        };
+        let network = cuda.clone_htod(bytemuck::bytes_of(&gpu));
         let forward = Vec3::from_array(scene.start.forward.map(|v| v as f32)).normalize();
         let right = forward.cross(Vec3::Y).normalize();
         let up = right.cross(forward);
@@ -905,7 +915,7 @@ fn network_image_selects_region_skies_like_the_host() {
                 } else {
                     net::Glow::OFF
                 };
-                let t = g.gpu.trace(
+                let t = gpu.trace(
                     region,
                     pos.into(),
                     sight.into(),
@@ -918,6 +928,12 @@ fn network_image_selects_region_skies_like_the_host() {
                 );
                 let [i0, q, u_] = t.stokes;
                 let glow_color = [1.0, 0.45, 0.12].map(|c| 0.2 * i0 * c);
+                let marker = if t.status == net::HIT {
+                    hits += 1;
+                    gpu.marker_color(t.marker, t.position, f32::sqrt)
+                } else {
+                    [0.0; 3]
+                };
                 glowing += usize::from(i0 > 1e-3);
                 let expected = match t.status {
                     _ if flags & 2 != 0 => Some(match t.status {
@@ -930,6 +946,7 @@ fn network_image_selects_region_skies_like_the_host() {
                         net::UNRESOLVED_BUDGET => [1.0, 0.25, 0.0],
                         net::UNRESOLVED_NUMERICAL => [1.0, 1.0, 0.0],
                         net::TRAPPED => [0.1, 0.85, 0.3],
+                        net::HIT => marker,
                         _ => [1.0; 3],
                     }),
                     // `polarization_color` with view 2 (angle as hue), grey if unmeasured.
@@ -966,6 +983,7 @@ fn network_image_selects_region_skies_like_the_host() {
                         })
                     }
                     net::TRAPPED => Some(glow_color.map(aces)),
+                    net::HIT => Some([0, 1, 2].map(|i| aces(2.5 * marker[i] + glow_color[i]))),
                     _ => Some([1.0, 0.0, 1.0]),
                 };
                 let Some(expected) = expected else { continue };
@@ -984,8 +1002,9 @@ fn network_image_selects_region_skies_like_the_host() {
         }
     }
     println!(
-        "{checked} pixels checked, {crossed} crossed, regions {regions:?}, {mismatched} mismatched; glow in {glowing}, {hued} polarized, {grey} unmeasured"
+        "{checked} pixels checked, {crossed} crossed, regions {regions:?}, {mismatched} mismatched; glow in {glowing}, {hued} polarized, {grey} unmeasured, {hits} on markers"
     );
+    assert!(hits > 500);
     assert!(crossed > 0 && regions.iter().all(|&n| n > 0));
     assert!(glowing > 1000 && hued > 100 && grey > 100);
 }

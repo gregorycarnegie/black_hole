@@ -52,7 +52,12 @@ fn angle(a: Vec3, b: Vec3) -> f64 {
 fn descriptors_have_the_documented_layout() {
     assert_eq!(std::mem::size_of::<Mouth>(), 112);
     assert_eq!(std::mem::align_of::<Mouth>(), 4);
-    assert_eq!(std::mem::size_of::<Network>(), 16 + 112 * MAX_MOUTHS);
+    assert_eq!(std::mem::size_of::<shared::Marker>(), 32);
+    assert_eq!(
+        std::mem::size_of::<Network>(),
+        16 + 112 * MAX_MOUTHS + 32 * shared::MAX_MARKERS
+    );
+    assert_eq!(std::mem::size_of::<Network>(), 2832);
     assert_eq!(std::mem::offset_of!(Mouth, map), 16);
     assert_eq!(std::mem::offset_of!(Mouth, ids), 64);
     assert_eq!(std::mem::offset_of!(Mouth, collar), 80);

@@ -11,12 +11,14 @@ pub mod shared;
 use std::fmt;
 
 use reference::{Mat3, Vec3, add, cross3, dot, mul, norm, sub};
-use shared::{ABI_VERSION, MAX_MOUTHS, MAX_REGIONS, Mouth, Network};
+use shared::{ABI_VERSION, MAX_MARKERS, MAX_MOUTHS, MAX_REGIONS, Marker, Mouth, Network};
 
-// SAFETY: `Mouth` and `Network` are `repr(C)` with only f32/u32 fields and no padding
-// (112 and 1808 bytes, checked in the tests), so every bit pattern is valid.
+// SAFETY: `Mouth`, `Marker` and `Network` are `repr(C)` with only f32/u32 fields and no
+// padding (112, 32 and 2832 bytes, checked in the tests), so every bit pattern is valid.
 unsafe impl bytemuck::Zeroable for Mouth {}
 unsafe impl bytemuck::Pod for Mouth {}
+unsafe impl bytemuck::Zeroable for Marker {}
+unsafe impl bytemuck::Pod for Marker {}
 unsafe impl bytemuck::Zeroable for Network {}
 unsafe impl bytemuck::Pod for Network {}
 
@@ -243,6 +245,7 @@ impl Scene {
                 collar: [0.0; 4],
                 axis: [0.0; 4],
             }; MAX_MOUTHS],
+            markers: [bytemuck::Zeroable::zeroed(); MAX_MARKERS],
         };
         gpu.mouths[..mouths.len()].copy_from_slice(&mouths);
         let validated = Validated {
@@ -270,7 +273,63 @@ fn orthogonal(o: [[f32; 3]; 3]) -> bool {
     worst <= 1e-6 && (det + 1.0).abs() <= 1e-6
 }
 
+/// Marker albedos by direction from the mouth: +x red, -x yellow, +y green, -y blue.
+const MARKER_COLORS: [[f32; 3]; 4] = [
+    [0.9, 0.2, 0.15],
+    [0.95, 0.8, 0.15],
+    [0.2, 0.8, 0.3],
+    [0.2, 0.45, 0.95],
+];
+
 impl Validated {
+    /// `gpu` with marker spheres for the renderer: around every mouth, at 1.7 r_join from
+    /// its centre along ±x and ±y of its region, of radius 0.3 r_join. A marker is kept only
+    /// if it clears every ball and earlier marker of its region by a tenth of the sum of
+    /// radii, up to `MAX_MARKERS`. The camera walk and mouse picking use `gpu` without them.
+    pub fn render_descriptor(&self) -> Network {
+        let mut gpu = self.gpu;
+        let mouths = &self.gpu.mouths[..self.gpu.mouth_count() as usize];
+        let mut markers: Vec<Marker> = Vec::new();
+        for m in mouths {
+            let (c, r) = (m.center().map(f64::from), f64::from(m.sphere[3]));
+            let dirs = [
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+            ];
+            for (dir, color) in dirs.into_iter().zip(MARKER_COLORS) {
+                let (center, radius) = (add(c, mul(dir, 1.7 * r)), 0.3 * r);
+                let clear = |o: [f32; 4]| {
+                    let oc = [o[0], o[1], o[2]].map(f64::from);
+                    norm(sub(center, oc)) > 1.1 * (radius + f64::from(o[3]))
+                };
+                let region = m.ids[0];
+                if markers.len() < MAX_MARKERS
+                    && finite_within(center, COORDINATE_LIMIT - radius)
+                    && mouths
+                        .iter()
+                        .filter(|o| o.ids[0] == region)
+                        .all(|o| clear(o.sphere))
+                    && markers
+                        .iter()
+                        .filter(|o| o.region == region)
+                        .all(|o| clear(o.sphere))
+                {
+                    let s = [center[0], center[1], center[2], radius].map(|x| x as f32);
+                    markers.push(Marker {
+                        sphere: s,
+                        color,
+                        region,
+                    });
+                }
+            }
+        }
+        gpu.markers[..markers.len()].copy_from_slice(&markers);
+        gpu.header[3] = markers.len() as u32;
+        gpu
+    }
+
     /// Mouths of `region`, with their GPU index.
     pub fn mouths_of(&self, region: usize) -> impl Iterator<Item = (usize, &Mouth)> {
         let count = self.gpu.mouth_count() as usize;
@@ -641,5 +700,7 @@ fn collar(a: (usize, Vec3), b: (usize, Vec3), radius: f64, length: f64) -> Pair 
 
 #[cfg(test)]
 mod glow_tests;
+#[cfg(test)]
+mod marker_tests;
 #[cfg(test)]
 mod tests;
