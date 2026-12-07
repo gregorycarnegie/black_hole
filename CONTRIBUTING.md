@@ -35,7 +35,7 @@ Benchmark tests print their timings with `--nocapture`, for example `cargo test 
 
 ## Changing the CUDA kernels
 
-The kernels are written in Rust in [`tools/cuda/kernels.rs`](tools/cuda/kernels.rs) and compiled to PTX by [cuda-oxide](https://github.com/NVIDIA/cuda-rust). The generated [`src/compute/kernels.ptx`](src/compute/kernels.ptx) is committed, so that the simulation builds without cuda-oxide. After editing the kernels, regenerate it and commit it with your change:
+The kernels are written in Rust in [`tools/cuda/kernels.rs`](tools/cuda/kernels.rs), which includes the parts in [`tools/cuda/kernels/`](tools/cuda/kernels/) in order, and compiled to PTX by [cuda-oxide](https://github.com/NVIDIA/cuda-rust). The generated [`src/compute/kernels.ptx`](src/compute/kernels.ptx) is committed, so that the simulation builds without cuda-oxide. After editing the kernels, regenerate it and commit it with your change:
 
 ```bash
 python tools/cuda/build.py

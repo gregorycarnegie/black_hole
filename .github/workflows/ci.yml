@@ -40,7 +40,7 @@ jobs:
       - name: Install stable Rust, Clippy and rustfmt
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
       - name: Check formatting
-        # The tool crates are not in the workspace. kernels.rs is left alone: its hash pins the checked-in PTX.
+        # The tool crates are not in the workspace. kernels.rs and kernels/ are left alone: their hash pins the checked-in PTX.
         # bash so a failing first command fails the step on Windows too.
         shell: bash
         run: |

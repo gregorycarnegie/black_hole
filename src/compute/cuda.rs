@@ -254,10 +254,66 @@ pub fn ptx_recorded_sha256() -> Option<&'static str> {
 }
 
 pub fn kernels_source_sha256() -> String {
-    const SOURCES: [(&str, &[u8]); 9] = [
+    const SOURCES: [(&str, &[u8]); 23] = [
         (
             "tools/cuda/kernels.rs",
             include_bytes!("../../tools/cuda/kernels.rs"),
+        ),
+        (
+            "tools/cuda/kernels/math.rs",
+            include_bytes!("../../tools/cuda/kernels/math.rs"),
+        ),
+        (
+            "tools/cuda/kernels/linalg.rs",
+            include_bytes!("../../tools/cuda/kernels/linalg.rs"),
+        ),
+        (
+            "tools/cuda/kernels/abi.rs",
+            include_bytes!("../../tools/cuda/kernels/abi.rs"),
+        ),
+        (
+            "tools/cuda/kernels/emission.rs",
+            include_bytes!("../../tools/cuda/kernels/emission.rs"),
+        ),
+        (
+            "tools/cuda/kernels/metric.rs",
+            include_bytes!("../../tools/cuda/kernels/metric.rs"),
+        ),
+        (
+            "tools/cuda/kernels/geodesic.rs",
+            include_bytes!("../../tools/cuda/kernels/geodesic.rs"),
+        ),
+        (
+            "tools/cuda/kernels/transfer.rs",
+            include_bytes!("../../tools/cuda/kernels/transfer.rs"),
+        ),
+        (
+            "tools/cuda/kernels/objects.rs",
+            include_bytes!("../../tools/cuda/kernels/objects.rs"),
+        ),
+        (
+            "tools/cuda/kernels/shading.rs",
+            include_bytes!("../../tools/cuda/kernels/shading.rs"),
+        ),
+        (
+            "tools/cuda/kernels/capture.rs",
+            include_bytes!("../../tools/cuda/kernels/capture.rs"),
+        ),
+        (
+            "tools/cuda/kernels/wormholes.rs",
+            include_bytes!("../../tools/cuda/kernels/wormholes.rs"),
+        ),
+        (
+            "tools/cuda/kernels/render.rs",
+            include_bytes!("../../tools/cuda/kernels/render.rs"),
+        ),
+        (
+            "tools/cuda/kernels/verification.rs",
+            include_bytes!("../../tools/cuda/kernels/verification.rs"),
+        ),
+        (
+            "tools/cuda/kernels/test_kernels.rs",
+            include_bytes!("../../tools/cuda/kernels/test_kernels.rs"),
         ),
         ("src/ellis.rs", include_bytes!("../ellis.rs")),
         (
