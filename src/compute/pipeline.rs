@@ -1477,29 +1477,34 @@ fn advanced_wormhole_kernel_benchmark() {
             }
         }
         for (name, g, region, pos, forward, s) in network_cameras(normal, along) {
-            let network = cuda.clone_htod(bytemuck::bytes_of(&g.gpu));
             let cam = cuda.clone_htod(bytemuck::bytes_of(&camera(pos, forward, aspect)));
-            let (m, p) = time(&mut |output| {
-                let mut launch = cuda.stream.launch_builder(&cuda.wormhole_network);
-                launch.arg(output);
-                launch.arg(&cam);
-                launch.arg(&network);
-                launch.arg(&near);
-                launch.arg(&far);
-                launch.arg(&near);
-                launch.arg(&sky_table);
-                launch.arg(&width);
-                launch.arg(&height);
-                for _ in 0..4 {
-                    launch.arg(&1_u32);
-                }
-                launch.arg(&region);
-                launch.arg(&s);
-                launch.arg(&0.0_f32);
-                launch.arg(&0_u32);
-                unsafe { launch.launch(config).unwrap() };
-            });
-            println!("  network, {name}: {m:.3} / {p:.3}");
+            // Vacuum descriptor, then the renderer's one with parallax markers.
+            let mut row = format!("  network, {name}:");
+            for descriptor in [g.gpu, g.render_descriptor()] {
+                let network = cuda.clone_htod(bytemuck::bytes_of(&descriptor));
+                let (m, p) = time(&mut |output| {
+                    let mut launch = cuda.stream.launch_builder(&cuda.wormhole_network);
+                    launch.arg(output);
+                    launch.arg(&cam);
+                    launch.arg(&network);
+                    launch.arg(&near);
+                    launch.arg(&far);
+                    launch.arg(&near);
+                    launch.arg(&sky_table);
+                    launch.arg(&width);
+                    launch.arg(&height);
+                    for _ in 0..4 {
+                        launch.arg(&1_u32);
+                    }
+                    launch.arg(&region);
+                    launch.arg(&s);
+                    launch.arg(&0.0_f32);
+                    launch.arg(&0_u32);
+                    unsafe { launch.launch(config).unwrap() };
+                });
+                row += &format!(" {m:.3} / {p:.3}");
+            }
+            println!("{row} (vacuum, markers)");
         }
     }
 }

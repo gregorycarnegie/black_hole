@@ -94,6 +94,8 @@ Tests (`glow_tests.rs`, and the GPU test `network_cuda_glow_matches_host`):
 
 With the glow off the collar loop has no glow branch (a const-generic copy). `advanced_wormhole_kernel_benchmark` against the previous kernel, in the same session, measured static collars +0.6–1.7%, rotating collars unchanged and flat scenes about +3 µs at 1920×1080 for e1.
 
+The benchmark also times each scene with the renderer's parallax markers (`render_descriptor`) beside the vacuum descriptor. At 1920×1080 markers cost the static collars 0–4% (smooth 1.541 → 1.567 ms, three ends 0.903 → 0.937 ms), the rotating collars under 1%, and the thin-shell scenes 25–70% of a small time (cycle of three 0.105 → 0.176 ms); a scene without mouths has no markers and is unchanged.
+
 ## Scenes and controls
 
 The view opens on the smooth collar, whose curved throat lenses; a thin shell's exterior is exactly flat, so its mouth is a sharp disc holding the whole other sky, compressed toward the rim like a mirror ball.
