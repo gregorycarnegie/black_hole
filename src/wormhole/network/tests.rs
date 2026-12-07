@@ -33,6 +33,7 @@ fn gpu_trace(net: &Validated, region: usize, x: Vec3, d: Vec3) -> shared::Trace 
         0.0,
         MAX_CROSSINGS,
         f32::INFINITY,
+        shared::Glow::OFF,
         f32::sqrt,
         f32::sin_cos,
     )
@@ -270,6 +271,7 @@ fn malformed_rays_are_invalid() {
                 0.0,
                 32,
                 f32::INFINITY,
+                shared::Glow::OFF,
                 f32::sqrt,
                 f32::sin_cos
             )
@@ -456,7 +458,7 @@ proptest! {
     ) {
         // Region codes 8 and up start inside a collar (with any s), or are invalid.
         let net = scene(if collars { "Three ends by counter-rotating collars" } else { "Cycle of three" });
-        let g = net.gpu.trace(region, x, d, s, MAX_CROSSINGS, f32::INFINITY, f32::sqrt, f32::sin_cos);
+        let g = net.gpu.trace(region, x, d, s, MAX_CROSSINGS, f32::INFINITY, shared::Glow::OFF, f32::sqrt, f32::sin_cos);
         prop_assert!(g.crossings <= MAX_CROSSINGS && g.steps <= shared::MAX_STEPS);
         if g.status == ESCAPED {
             prop_assert!(g.direction.iter().all(|c| c.is_finite()));
@@ -667,6 +669,7 @@ fn binary32_rays_from_inside_a_collar_follow_the_walk() {
             0.0,
             MAX_CROSSINGS,
             11.0,
+            shared::Glow::OFF,
             f32::sqrt,
             f32::sin_cos,
         );
@@ -684,6 +687,7 @@ fn binary32_rays_from_inside_a_collar_follow_the_walk() {
             inside.s as f32,
             MAX_CROSSINGS,
             f32::INFINITY,
+            shared::Glow::OFF,
             f32::sqrt,
             f32::sin_cos,
         );
@@ -875,6 +879,7 @@ fn a_certified_trapped_ray_stays_in_the_collar() {
             0.0,
             MAX_CROSSINGS,
             f32::INFINITY,
+            shared::Glow::OFF,
             f32::sqrt,
             f32::sin_cos,
         );
@@ -897,6 +902,8 @@ fn a_certified_trapped_ray_stays_in_the_collar() {
                 end,
                 200.0,
                 shared::MAX_STEPS,
+                f32::NAN,
+                f32::sin_cos,
             );
             assert_eq!(leg.status, shared::REACHED, "{i}: {leg:?}");
             assert!(leg.s.abs() < 4.0);

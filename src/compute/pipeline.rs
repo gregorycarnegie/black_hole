@@ -870,6 +870,7 @@ fn network_image_selects_region_skies_like_the_host() {
         }
         launch.arg(&region);
         launch.arg(&0.0_f32);
+        launch.arg(&0.0_f32);
         launch.arg(&flags);
         unsafe {
             launch
@@ -892,6 +893,7 @@ fn network_image_selects_region_skies_like_the_host() {
                     0.0,
                     net::MAX_CROSSINGS,
                     f32::INFINITY,
+                    net::Glow::OFF,
                     f32::sqrt,
                     f32::sin_cos,
                 );
@@ -1430,6 +1432,7 @@ fn advanced_wormhole_kernel_benchmark() {
                 }
                 launch.arg(&region);
                 launch.arg(&s);
+                launch.arg(&0.0_f32);
                 launch.arg(&0_u32);
                 unsafe { launch.launch(config).unwrap() };
             });
@@ -1682,6 +1685,7 @@ fn advanced_wormhole_ray_statistics() {
                 s,
                 network::shared::MAX_CROSSINGS,
                 f32::INFINITY,
+                network::shared::Glow::OFF,
                 f32::sqrt,
                 f32::sin_cos,
             );
@@ -1843,20 +1847,22 @@ pub fn dispatch_geodesic(
         let camera_l = throats.map_or(0.0, |throats| throats.observer.l as f32);
         let outcomes = throats.map_or(0, |throats| u32::from(throats.outcomes) << 1);
         let flags = matter_enabled | outcomes;
-        let (region, camera_s, network_flags) =
-            view.as_ref()
-                .filter(|_| network)
-                .map_or((0, 0.0_f32, 0), |view| {
-                    let n = &view.network;
-                    (
-                        n.observer.region as u32,
-                        n.observer.s as f32,
-                        u32::from(n.outcomes) << 1,
-                    )
-                });
+        let (region, camera_s, glow_time, network_flags) = view
+            .as_ref()
+            .filter(|_| network)
+            .map_or((0, 0.0_f32, 0.0_f32, 0), |view| {
+                let n = &view.network;
+                (
+                    n.observer.region as u32,
+                    n.observer.s as f32,
+                    n.glow.unwrap_or(0.0) as f32,
+                    u32::from(n.glow.is_some()) | u32::from(n.outcomes) << 1,
+                )
+            });
         if network {
             builder.arg(&region);
             builder.arg(&camera_s);
+            builder.arg(&glow_time);
             builder.arg(&network_flags);
         } else if rotating {
             builder.arg(&camera_l);

@@ -77,6 +77,22 @@ The integrator is fixed-step RK4, not the adaptive DP5(4) the plan asks for (§6
 
 Region r shows skybox (current + r) mod n of the n loaded. Regions 0 and 1 use the near and far sky buffers; every other distinct sky is copied once into a packed buffer, and a per-region table holds [source | flags, pixel offset, width, height] (`src/compute/network_sky.rs`). The host refuses pixel counts, offsets and byte totals that overflow, and before upload turns any packed entry outside the buffer into a fallback (`network_sky::within`), so the kernel never reads outside it. A region past the n-th repeats a sky and a sky still loading shows the near one; both are tinted by `region_tint` and named on the status line's Skies list. `network_image_selects_region_skies_like_the_host` checks region 2's packed sky, at a non-zero offset, pixel by pixel against host traces. The outcome view (`V`) colours each ray by its final region, dimmer per crossing.
 
+## Collar glow
+
+`D` turns on an optional glow in every smooth collar (plan item 276): test dust of density n(s) = 0.5 (1 - (s/L)²)³, at rest for the collar's Eulerian observers U = ∂t + ω∂φ (∂t in a static collar). The density and its first two derivatives vanish at the joins, so the dust meets the empty exterior smoothly and nothing flows through a join. U is unit and geodesic and the dust is stationary, so the flow needs no evolution. Each step of the collar integrator adds j/u at its midpoint to the intensity, where j = n (1 + cos 2πt_e/8)/2 flashes with period 8 at the emission time t_e = τ - λ, the camera's clock minus the light's travel time. u = 1 + ωL_z is the frequency the dust measures, which stays positive because |ω|R < 1. Intensity is never reset at a mouth or a join. The glow is shown as 0.2 I (1, 0.45, 0.12) over the sky.
+
+The light is linearly polarized along ∂s projected on the screen, with degree 0.6 K/(Ru)². The renderer carries the camera's screen axis e1 (its right, made orthogonal to the pixel's ray) back along the ray and reports Stokes Q and U on (e1, d × e1). At a mouth e1 goes through the same tangent map as the direction. Through a static collar the exact transport follows from the reflection symmetry of the ray's orbit plane: the parts of e1 along the plane's normal b and along b × v̂ are constant, so no transport ODE is integrated. A rotating collar has no such symmetry, so a ray that gathers glow there reports `polarized = false` and the polarization views show it grey. The spec allows disabling an unsupported control rather than faking it. The intensity is still exact there.
+
+Tests (`glow_tests.rs`, and the GPU test `network_cuda_glow_matches_host`):
+- The radial ray's glow matches the retarded-time integral, and differs from the instantaneous one.
+- A thin shell carries e1 like the direction.
+- In the static collar, 24 rays from the join agree within 2·10⁻⁴ with an independent binary64 integration of the geodesic and of parallel transport f' = -Γ(k, f).
+- Rotating collars glow but report no polarization.
+- 1000 random rays in every scene: the glow never changes the ray, intensities are finite and nonnegative, and the degree is at most 0.6.
+- On the GPU, 12 696 rays (6 650 glowing) agree with the host within 8.4·10⁻⁶.
+
+With the glow off the collar loop has no glow branch (a const-generic copy). `advanced_wormhole_kernel_benchmark` against the previous kernel, in the same session, measured static collars +0.6–1.7%, rotating collars unchanged and flat scenes about +3 µs at 1920×1080 for e1.
+
 ## Scenes and controls
 
 `L` cycles the deterministic scenes of the plan (§4.4):
@@ -144,7 +160,15 @@ Whole frame (`--profile-renderer --profile-view network`, Single pair): median 1
 - that t decreases along a past-directed chain (strictly with a nonzero leg), and that a closed future-directed causal chain with zero-time crossings has zero length,
 - for the collar: R' and R'' as derivatives, the join values R(±L) = a + 5L/8, R'(±L) = ±1, R''(±L) = 0, R ≥ a with equality only at s = 0, R > 0, R'' > 0 inside, so -2R''/R < 0; that the ray equations conserve p² + b²/R²; that b < a never turns; that a radial ray crosses in 2L; and that a unit direction entering at the join satisfies the collar's null condition,
 - for rotating collars: W, W' and W'' as derivatives, vanishing at ±L, and that a product W f then vanishes to second order (so ω, ω', ω'' do, f = 2J/R³ being differentiable there); 0 ≤ W ≤ 1 and W antitone in s²; |ω| R < 1 for |j| < 1/2 (no ergoregion); R(s₂) - R(s₁) = (s₂² - s₁²)(6L² - s₁² - s₂²)/(8L³), so R increases in s²; W/R³ decreases in s²; with c ≤ 0, V decreases in s² (the maximum is at the start); with c ≥ 0, V ≤ √K/R(lo) - c W(hi)/R(hi)³ on lo ≤ |s| ≤ hi (the barrier's bound).
-- for transfer and polarization (MN5): the mouth's tangent map keeps t and sends d through the crossing, so it is a Lorentz map fixing the static observer: nullness, a polarization's transversality g(k, f) = 0, its screen norm g(f, f) = 1, its static gauge and the frequency ν = -g(k, ∂t) all carry over, and with I/ν³ conserved the intensity is unchanged at a mouth; a current's flux out of one mouth is the flux into its partner, which is the flow condition at a join rather than equality of values; exact Levi-Civita parallel transport of any chart metric keeps every pairing, so transversality and screen norm hold along legs and collars; and the collar's R_ab k^a k^b = -2R''/R for k = ∂t + ∂s, computed from the metric and its derivatives with `Curvature.ricci`, so the null energy condition's failure is derived, not quoted. The renderer carries no polarization; these are statements about the exact flow.
+- for transfer and polarization (MN5): the mouth's tangent map keeps t and sends d through the crossing, so it is a Lorentz map fixing the static observer: nullness, a polarization's transversality g(k, f) = 0, its screen norm g(f, f) = 1, its static gauge and the frequency ν = -g(k, ∂t) all carry over, and with I/ν³ conserved the intensity is unchanged at a mouth; a current's flux out of one mouth is the flux into its partner, which is the flow condition at a join rather than equality of values; exact Levi-Civita parallel transport of any chart metric keeps every pairing, so transversality and screen norm hold along legs and collars; and the collar's R_ab k^a k^b = -2R''/R for k = ∂t + ∂s, computed from the metric and its derivatives with `Curvature.ricci`, so the null energy condition's failure is derived, not quoted. These are statements about the exact flow.
+- for the collar glow (item 276, also in `NetworkTransfer.lean`):
+  - The rotating collar's metric has the stated inverse (`rotating_inverse`).
+  - The Eulerian U = ∂t + ω∂φ is unit, with covector -dt (`eulerian_unit`).
+  - Dust at rest for U is geodesic: Γ^a_bc U^b U^c = 0 from `Curvature.christoffel` with the metric's derivative data (`eulerian_geodesic`); at ω = 0 this is ∂t in the static collar (`static_dust_geodesic`).
+  - The dust's current is divergence-free (`dust_continuity`).
+  - The density vanishes to second order at the joins (`glow_joins`).
+  - A null k with k_t = -1 has g⁻¹(k, k) = -u² + k_s² + k_θ²/R² + k_φ²/(R² sin²θ) (`rotating_null`).
+  - The measured frequency u is positive wherever |ω|R < 1 (`emitter_frequency_pos`; `Collar.no_ergoregion` gives that bound).
 
 `BlackHole/NetworkFixture.lean` covers MN4. The kernel recomputes every output column of `fixtures/network-crossing.csv` and `fixtures/network-collar.csv` from the row's input columns (`crossing_fixture_checked`, `collar_fixture_checked`). It also checks each row's side conditions: unit d and k, cos² + sin² = 1, O orthogonal with det O = -1, and a rational witness r ≥ 0 with r² = b² - c for every crossing. Every hit is built from its point, so √(b² - c) = a\|d·n\| is rational and no value is rounded. General theorems tie the rational formulas to the real ones: `rational_near_root` (c/(r - b) is the near root -b - √(b² - c) of MN1), `crossQ_correspondence` (the crossing is `Network.crossDir`), the casts of R, R', W and W', `drag_correspondence` (ω = 2ja²W/R³) and `drag_deriv` (the fixture's ω' is ω's derivative where R ≠ 0). The Rust tests compare the binary32 tracer, the binary64 reference and the GPU (`bh_test_wormhole_network` reports R and ω at a collar start) with the files, within stated tolerances; the fixtures are exact, the comparisons are not.
 
@@ -152,7 +176,5 @@ These are statements about the exact model. The binary32 rounding allowance of t
 
 ## Not done
 
-- Picking a mouth with the mouse, or moving one. Each pair's twist, spin and collar length are editable; throat radii, spin axes and topology are set by the scenes.
-- Independent skies for regions beyond the first two.
 - The OptiX path, and an adaptive DP5(4) collar integrator (plan §6).
-- Dust and polarization; their controls do nothing here.
+- Polarization through rotating collars (reported as unmeasured), and polarized plasma beyond the collar glow.

@@ -20,12 +20,16 @@ import Mathlib.Tactic.Ring
      g(f, ∂t) = 0 and the invariant I_ν/ν³ carry over and intensity is not reset.
    * Along a leg, exact Levi-Civita parallel transport of any chart metric keeps every
      pairing of transported vectors (`Transport` supplies the ODE argument). These are
-     statements about the exact flow; the renderer carries no polarization (plan item 276).
+     statements about the exact flow.
    * Continuity is not a flow equation: a stream through a join needs flux balance, the
      normal flux leaving one mouth entering its partner (`flux_balance`), not just equal
      values on both sides.
    * The collar's null energy condition: R_ab k^a k^b = -2R''/R for a radial null k,
-     derived here from `Curvature.ricci` of the collar metric, which `Collar.lean` quoted. -/
+     derived here from `Curvature.ricci` of the collar metric, which `Collar.lean` quoted.
+   * The collar glow (plan item 276): test dust at rest for the Eulerian observers
+     U = ∂t + ω∂φ of a rotating collar (ω = 0: the static ∂t) is geodesic, unit and
+     conserved, its density GLOW_DENSITY·`Collar.cutoff` vanishes to second order at the
+     joins, and the frequency u = -g(k, U) it measures is positive when |ω|R < 1. -/
 @[expose] public section
 noncomputable section
 
@@ -225,5 +229,131 @@ theorem collar_violates_nec (a L s θ : ℝ) (ha : 0 < a) (hL : 0 < L) (hs : s^2
   have hR := Collar.radius_pos a L s ha hL hs.le
   rw [collar_radial_ricci _ _ _ _ _ hR.ne' hθ]
   exact Collar.null_energy_violated a L s ha hL hs
+
+/-! ## The collar glow (plan item 276) -/
+
+/-- The rotating collar -dt² + ds² + R²dθ² + R² sn² (dφ - ω dt)² at one point, coordinates
+    (t, s, θ, φ), sn = sin θ. ω = 0 is `collarMetric`. -/
+def rotatingMetric (R sn ω : ℝ) : Matrix (Fin 4) (Fin 4) ℝ :=
+  !![-1 + R^2 * sn^2 * ω^2, 0, 0, -(R^2 * sn^2 * ω);
+     0, 1, 0, 0;
+     0, 0, R^2, 0;
+     -(R^2 * sn^2 * ω), 0, 0, R^2 * sn^2]
+
+/-- Its inverse: lapse 1, shift -ω ∂φ. -/
+def rotatingInverse (R sn ω : ℝ) : Matrix (Fin 4) (Fin 4) ℝ :=
+  !![-1, 0, 0, -ω;
+     0, 1, 0, 0;
+     0, 0, 1 / R^2, 0;
+     -ω, 0, 0, 1 / (R^2 * sn^2) - ω^2]
+
+/-- ∂_e g with R' = R1, ω' = w1 and cs = cos θ: only s and θ derivatives. -/
+def rotatingD (R R1 sn cs ω w1 : ℝ) : Fin 4 → Matrix (Fin 4) (Fin 4) ℝ :=
+  ![0,
+    !![2 * R * R1 * sn^2 * ω^2 + 2 * R^2 * sn^2 * ω * w1, 0, 0,
+        -(2 * R * R1 * sn^2 * ω + R^2 * sn^2 * w1);
+       0, 0, 0, 0;
+       0, 0, 2 * R * R1, 0;
+       -(2 * R * R1 * sn^2 * ω + R^2 * sn^2 * w1), 0, 0, 2 * R * R1 * sn^2],
+    !![2 * R^2 * sn * cs * ω^2, 0, 0, -(2 * R^2 * sn * cs * ω);
+       0, 0, 0, 0;
+       0, 0, 0, 0;
+       -(2 * R^2 * sn * cs * ω), 0, 0, 2 * R^2 * sn * cs],
+    0]
+
+theorem rotating_inverse (R sn ω : ℝ) (hR : R ≠ 0) (hsn : sn ≠ 0) :
+    rotatingMetric R sn ω * rotatingInverse R sn ω = 1 := by
+  ext i j
+  fin_cases i <;> fin_cases j <;>
+    simp [rotatingMetric, rotatingInverse, Matrix.mul_apply, Fin.sum_univ_four] <;>
+    field_simp <;> ring
+
+/-- The Eulerian observer of the collar. -/
+def eulerian (ω : ℝ) : Fin 4 → ℝ := ![1, 0, 0, ω]
+
+/-- It is a unit timelike vector, with lowered form -dt everywhere: its covector has
+    constant components, and its frequency of a photon is u = -(k_t + ω k_φ). -/
+theorem eulerian_unit (R sn ω : ℝ) :
+    eulerian ω ⬝ᵥ (rotatingMetric R sn ω *ᵥ eulerian ω) = -1 ∧
+      rotatingMetric R sn ω *ᵥ eulerian ω = ![-1, 0, 0, 0] := by
+  constructor
+  · simp [eulerian, rotatingMetric, dotProduct, Matrix.mulVec, Fin.sum_univ_four]; ring
+  · ext i
+    fin_cases i <;> simp [eulerian, rotatingMetric, Matrix.mulVec, dotProduct, Fin.sum_univ_four]
+    ring
+
+/-- Dust at rest for the Eulerian observers is geodesic: U^b ∂_b U^a = 0 (U depends on s
+    alone and U^s = 0) and Γ^a_bc U^b U^c = 0, as the lowered contraction is -½ ∂_a g(U, U)
+    with U frozen, which vanishes: g(U, U) is stationary in s at the frozen ω. -/
+theorem eulerian_geodesic (R R1 sn cs ω w1 : ℝ) (a : Fin 4) :
+    ∑ b, ∑ c, Curvature.christoffel (rotatingInverse R sn ω) (rotatingD R R1 sn cs ω w1) a b c *
+      eulerian ω b * eulerian ω c = 0 := by
+  fin_cases a <;>
+    simp [Curvature.christoffel, rotatingInverse, rotatingD, eulerian, Fin.sum_univ_four] <;>
+    ring
+
+/-- So is the static collar's dust at rest, ∂t (ω = 0): `collarD` is `rotatingD` at ω = 0. -/
+theorem static_dust_geodesic (R R1 sn cs : ℝ) (a : Fin 4) :
+    Curvature.christoffel (collarInverse R sn) (collarD R R1 sn cs) a 0 0 = 0 := by
+  fin_cases a <;> simp [Curvature.christoffel, collarInverse, collarD, diagonal_apply]
+
+/-- Continuity ∂_μ(√-g n U^μ) = 0: the dust's density n(s) and U = ∂t + ω(s)∂φ, with
+    √-g = R² sin θ, give a current whose t and φ components N(s, θ) and N ω(s, θ) depend on
+    neither t nor φ, and whose s and θ components are 0. In particular nothing flows through
+    a join, where n vanishes as well (`glow_joins`). -/
+theorem dust_continuity (N F : ℝ → ℝ → ℝ) (t s θ φ : ℝ) :
+    deriv (fun _ : ℝ => N s θ) t + deriv (fun _ : ℝ => (0 : ℝ)) s +
+      deriv (fun _ : ℝ => (0 : ℝ)) θ + deriv (fun _ : ℝ => F s θ) φ = 0 := by
+  simp
+
+/-- The glow's density GLOW_DENSITY (1 - (s/L)²)³ is a multiple of `Collar.cutoff`, so it and
+    its first two derivatives vanish at both joins: the dust meets the vacuum outside to
+    second order. -/
+theorem glow_joins (ρ L : ℝ) (hL : L ≠ 0) :
+    ρ * Collar.cutoff L L = 0 ∧ ρ * Collar.cutoff L (-L) = 0 ∧
+      ρ * Collar.cutoffSlope L L = 0 ∧ ρ * Collar.cutoffSlope L (-L) = 0 ∧
+      ρ * Collar.cutoffCurvature L L = 0 ∧ ρ * Collar.cutoffCurvature L (-L) = 0 := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := Collar.cutoff_joins L hL
+  simp [h1, h2, h3, h4, h5, h6]
+
+/-- A photon covector k (k_t = -1) has g^{-1}(k, k) = -u² + k_s² + k_θ²/R² + k_φ²/(R² sn²),
+    with u = -(k_t + ω k_φ) = -g(k, U) the frequency the Eulerian dust measures. -/
+theorem rotating_null (R sn ω : ℝ) (k : Fin 4 → ℝ) :
+    k ⬝ᵥ (rotatingInverse R sn ω *ᵥ k) =
+      -(k 0 + ω * k 3)^2 + k 1^2 + k 2^2 / R^2 + k 3^2 / (R^2 * sn^2) := by
+  simp [rotatingInverse, dotProduct, Matrix.mulVec, Fin.sum_univ_four]
+  ring
+
+/-- The dust sees every photon at a positive frequency: a null k with k_t = -1 has
+    u = 1 - ω k_φ > 0 wherever |ω| R < 1 (`Collar.no_ergoregion` gives that for |j| < 1/2),
+    so the transfer term j/u is finite and positive. -/
+theorem emitter_frequency_pos (R sn ω : ℝ) (k : Fin 4 → ℝ) (hR : 0 < R) (hsn : sn ≠ 0)
+    (hsn1 : sn^2 ≤ 1) (hωR : |ω| * R < 1) (ht : k 0 = -1)
+    (hnull : k ⬝ᵥ (rotatingInverse R sn ω *ᵥ k) = 0) : 0 < -(k 0 + ω * k 3) := by
+  rw [rotating_null] at hnull
+  rw [ht] at hnull ⊢
+  set u := -(-1 + ω * k 3) with hu
+  have hsn2 : 0 < sn^2 := by positivity
+  have hR2 : 0 < R^2 := by positivity
+  -- k_φ² ≤ R² u²: the k_s and k_θ terms are nonnegative and sn² ≤ 1.
+  have hL : k 3^2 ≤ R^2 * u^2 := by
+    have h1 : k 3^2 / R^2 ≤ k 3^2 / (R^2 * sn^2) := by
+      apply div_le_div_of_nonneg_left (sq_nonneg _) (by positivity)
+      nlinarith
+    have h2 : 0 ≤ k 2^2 / R^2 := by positivity
+    have h3 : k 3^2 / R^2 ≤ u^2 := by nlinarith [sq_nonneg (k 1)]
+    rwa [div_le_iff₀ hR2, mul_comm] at h3
+  have hω : ω^2 * R^2 < 1 := by
+    have h0 : 0 ≤ |ω| * R := by positivity
+    have h : (|ω| * R)^2 < 1 := by nlinarith
+    rwa [mul_pow, sq_abs] at h
+  by_contra hneg
+  replace hneg := not_lt.mp hneg
+  -- u ≤ 0 means ω k_φ ≥ 1, so u² < (ω k_φ)² ≤ ω² R² u² ≤ u².
+  have hx : 1 ≤ ω * k 3 := by linarith
+  have hlt : u^2 < (ω * k 3)^2 := by rw [hu]; nlinarith
+  have hle : (ω * k 3)^2 ≤ ω^2 * R^2 * u^2 := by
+    rw [mul_pow, mul_assoc]; exact mul_le_mul_of_nonneg_left hL (sq_nonneg ω)
+  nlinarith [sq_nonneg u, mul_nonneg (sq_nonneg ω) (sq_nonneg R)]
 
 end BlackHole.NetworkTransfer

@@ -640,4 +640,6 @@ fn collar(a: (usize, Vec3), b: (usize, Vec3), radius: f64, length: f64) -> Pair 
 }
 
 #[cfg(test)]
+mod glow_tests;
+#[cfg(test)]
 mod tests;

@@ -3893,13 +3893,14 @@ fn region_tint(region: u32) -> Vec3 {
 /// position in region `region` with its frame, or for `region = COLLAR + pair` the unit n
 /// inside that collar at coordinate `camera_s`, the frame in collar coordinates. Region 0
 /// shows `near_sky`, region 1 `far_sky`, and further regions alternate between them,
-/// tinted by `region_tint`. `flags`: bit 1 ray-outcome view.
+/// tinted by `region_tint`. `flags`: bit 0 collar glow seen at `glow_time`, bit 1 ray-outcome
+/// view.
 #[cuda_device::kernel]
 pub unsafe fn bh_wormhole_network(
     out_image: *mut Vec4, cam: *const Camera, network: *const wormhole::network::shared::Network,
     near_sky: *const Vec4, far_sky: *const Vec4, packed_skies: *const Vec4, sky_table: *const u32,
     width: u32, height: u32, near_w: u32, near_h: u32, far_w: u32, far_h: u32,
-    region: u32, camera_s: f32, flags: u32,
+    region: u32, camera_s: f32, glow_time: f32, flags: u32,
 ) {
     use wormhole::network::shared as net;
     let x = gid_x();
@@ -3910,10 +3911,14 @@ pub unsafe fn bh_wormhole_network(
     let u = (2.0 * (x as f32 + 0.5 + cam.jitter_x) / width as f32 - 1.0) * cam.aspect * cam.tan_half_fov;
     let v = (1.0 - 2.0 * (y as f32 + 0.5 + cam.jitter_y) / height as f32) * cam.tan_half_fov;
     let sight = (u * cam.right - v * cam.up + cam.forward).normalize();
+    // Polarization is measured on (e1, sight × e1), e1 the screen's right in this pixel.
+    let e1 = (cam.right - cam.right.dot(sight) * sight).normalize();
+    let glow = if flags & 1 != 0 { net::Glow { time: glow_time, basis: [e1.x, e1.y, e1.z] } } else { net::Glow::OFF };
     let trace = network.trace(
         region, [cam.pos.x, cam.pos.y, cam.pos.z], [sight.x, sight.y, sight.z], camera_s, net::MAX_CROSSINGS,
-        f32::INFINITY, sqrt, |a| { let v = sincos(a); (v.x, v.y) },
+        f32::INFINITY, glow, sqrt, |a| { let v = sincos(a); (v.x, v.y) },
     );
+    let glow_color = 0.2 * trace.stokes[0] * vec3(1.0, 0.45, 0.12);
     let output = if cam.debug_heatmap != 0 {
         // Collar RK4 steps; thin-shell crossings cost none.
         heatmap_color((trace.steps as f32 / 2000.0).min(1.0))
@@ -3928,9 +3933,16 @@ pub unsafe fn bh_wormhole_network(
             net::TRAPPED => vec3(0.1, 0.85, 0.3),
             _ => vec3(1.0, 1.0, 1.0),
         }
+    } else if cam.polarization_view != 0 && (trace.status == net::ESCAPED || trace.status == net::TRAPPED) {
+        // Only the glow is polarized; a rotating collar's light carries no measured basis.
+        if trace.polarized {
+            polarization_color(vec4(trace.stokes[0], trace.stokes[1], trace.stokes[2], 0.0), cam)
+        } else {
+            vec3_splat(if trace.stokes[0] > 1.0e-8 { 0.3 } else { 0.0 })
+        }
     } else if trace.status == net::TRAPPED {
-        // No sky reaches a ray confined to a rotating collar.
-        vec3(0.0, 0.0, 0.0)
+        // No sky reaches a ray confined to a rotating collar; only the collar's own glow.
+        tonemap(glow_color)
     } else if trace.status == net::ESCAPED {
         let d = trace.direction;
         let direction = vec3(d[0], d[1], d[2]);
@@ -3949,18 +3961,18 @@ pub unsafe fn bh_wormhole_network(
         };
         // A repeated or still-loading sky is tinted by region so regions stay distinct.
         let tint = if entry[0] & 12 == 0 { vec3(1.0, 1.0, 1.0) } else { 0.5 * (region_tint(trace.region) + vec3(1.0, 1.0, 1.0)) };
-        tonemap(sky * tint)
+        tonemap(sky * tint + glow_color)
     } else {
         vec3(1.0, 0.0, 1.0)
     };
     unsafe { *out_image.add((y * width + x) as usize) = vec4_v3_f(output, 1.0); }
 }
 
-/// Per case, from (x, y, z, region) and (dx, dy, dz, s): [position, region],
-/// [direction, status], [distance, crossings, steps, null error], [s, time, R, ω], with R and ω
-/// of the starting collar at its s (0 outside a collar). Thread 0
-/// also echoes the descriptor
-/// after the cases: [header 0..3, partner of mouth 1], [sphere of the last mouth].
+/// Per case, from (x, y, z, region), (dx, dy, dz, s) and the glow's (e1, time) (time NaN for
+/// none): [position, region], [direction, status], [distance, crossings, steps, null error],
+/// [s, time, R, ω], [I, Q, U, polarized], [carried e1, 0], with R and ω of the starting collar
+/// at its s (0 outside a collar). Thread 0 also echoes the descriptor after the cases:
+/// [header 0..3, partner of mouth 1], [sphere of the last mouth].
 #[cuda_device::kernel]
 pub unsafe fn bh_test_wormhole_network(
     network: *const wormhole::network::shared::Network, cases: *const Vec4, results: *mut Vec4, count: u32,
@@ -3969,10 +3981,12 @@ pub unsafe fn bh_test_wormhole_network(
     let i = gid_x();
     if i >= count { return; }
     let network = unsafe { &*network };
-    let start = unsafe { *cases.add(2 * i as usize) };
-    let d = unsafe { *cases.add(2 * i as usize + 1) };
+    let start = unsafe { *cases.add(3 * i as usize) };
+    let d = unsafe { *cases.add(3 * i as usize + 1) };
+    let e = unsafe { *cases.add(3 * i as usize + 2) };
+    let glow = net::Glow { time: e.w, basis: [e.x, e.y, e.z] };
     let t = network.trace(
-        start.w as u32, [start.x, start.y, start.z], [d.x, d.y, d.z], d.w, net::MAX_CROSSINGS, f32::INFINITY, sqrt,
+        start.w as u32, [start.x, start.y, start.z], [d.x, d.y, d.z], d.w, net::MAX_CROSSINGS, f32::INFINITY, glow, sqrt,
         |a| { let v = sincos(a); (v.x, v.y) },
     );
     // A start inside a collar also reports R and ω at its s, for the MN4 fixtures.
@@ -3983,17 +3997,19 @@ pub unsafe fn bh_test_wormhole_network(
     } else {
         (0.0, 0.0)
     };
-    let out = 4 * i as usize;
+    let out = 6 * i as usize;
     unsafe {
         *results.add(out) = vec4(t.position[0], t.position[1], t.position[2], t.region as f32);
         *results.add(out + 1) = vec4(t.direction[0], t.direction[1], t.direction[2], t.status as f32);
         *results.add(out + 2) = vec4(t.distance, t.crossings as f32, t.steps as f32, t.null_error);
         *results.add(out + 3) = vec4(t.s, t.time, probe.0, probe.1);
+        *results.add(out + 4) = vec4(t.stokes[0], t.stokes[1], t.stokes[2], t.polarized as u32 as f32);
+        *results.add(out + 5) = vec4(t.basis[0], t.basis[1], t.basis[2], 0.0);
         if i == 0 {
             let h = network.header;
             let last = network.mouths[(h[2].max(1) - 1) as usize].sphere;
-            *results.add(4 * count as usize) = vec4(h[0] as f32, h[1] as f32, h[2] as f32, network.mouths[1].ids[1] as f32);
-            *results.add(4 * count as usize + 1) = vec4(last[0], last[1], last[2], last[3]);
+            *results.add(6 * count as usize) = vec4(h[0] as f32, h[1] as f32, h[2] as f32, network.mouths[1].ids[1] as f32);
+            *results.add(6 * count as usize + 1) = vec4(last[0], last[1], last[2], last[3]);
         }
     }
 }

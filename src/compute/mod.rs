@@ -436,6 +436,7 @@ type ThroatKey = (
 type NetworkKey = (
     crate::network_view::Observer,
     bool,
+    Option<f64>,
     black_hole::wormhole::network::Scene,
 );
 
@@ -481,7 +482,7 @@ fn sync_camera_uniform(
         .filter(|view| view.mode == crate::bridge::SimulationView::MouthNetwork)
         .map(|view| {
             let n = &view.network;
-            (n.observer, n.outcomes, n.net.scene.clone())
+            (n.observer, n.outcomes, n.glow, n.net.scene.clone())
         });
     let throats_changed = *last_throats != throats || *last_network != network;
     *last_throats = throats;
@@ -1127,8 +1128,11 @@ mod tests {
             view.mode = SimulationView::MouthNetwork;
             view.network = NetworkView::new(rotating);
         }
-        let edits: [(&str, Edit); 7] = [
+        let edits: [(&str, Edit); 8] = [
             ("walk", |v| v.network.walk(1.0)),
+            ("glow", |v| {
+                v.network.glow = Some(v.network.glow.unwrap_or(0.0) + 1.0)
+            }),
             ("look", |v| v.network.observer.look(0.1, 0.0)),
             ("turn", |v| apply(&mut v.network, NetworkAction::Turn)),
             ("outcomes", |v| {

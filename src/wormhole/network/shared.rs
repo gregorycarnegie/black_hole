@@ -39,6 +39,19 @@
 // At j = 0 this is the plane motion with impact b = √K: b < a transmits, a < b ≤ r_join
 // turns back, b = a is the unstable circular orbit at the throat. In general a ray turns
 // where V(s) = √K/R - ω Lz reaches 1, and V is even in s. See verification/network.md.
+//
+// Optional collar glow (`Glow`): static test dust n(s) = GLOW_DENSITY (1 - x²)³ in every
+// smooth collar, at rest for the Eulerian observers (∂t + ω ∂φ), which are geodesic with
+// N = 1. It is stationary and vanishes at the joins, so nothing flows through a join. Its
+// emissivity flashes as (1 + cos 2πt/GLOW_PERIOD)/2 at the emission time t = τ - λ of the
+// sample, and an optically thin flat spectrum gives dI/dλ = j/ν_em with ν_em = u > 0.
+// The glow is linearly polarized along ∂s projected on the screen, of degree
+// GLOW_POLARIZATION times the squared sine of the angle between the ray and ∂s, K/(R u)².
+// The camera's screen vector e1 is carried back along the ray: through a mouth by the same
+// linear map as the direction, and through a static collar exactly, as reflection in the
+// ray's orbital plane keeps its components along the plane's normal b and along b × v
+// (`verification/network.md`). Frame dragging breaks that symmetry, so a ray that crosses
+// a rotating collar with the glow on reports `polarized = false`.
 
 use super::super::rotating::shared::{cross, dot};
 
@@ -126,6 +139,26 @@ pub struct Event {
     pub status: u32,
 }
 
+/// Peak density of the collar glow, its flash period and its degree of polarization.
+pub const GLOW_DENSITY: f32 = 0.5;
+pub const GLOW_PERIOD: f32 = 8.0;
+pub const GLOW_POLARIZATION: f32 = 0.6;
+
+/// The collar glow seen by a ray: the camera's coordinate time, NaN for vacuum, and its first
+/// screen vector e1 (unit, orthogonal to the ray) in the starting chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    pub time: f32,
+    pub basis: [f32; 3],
+}
+
+impl Glow {
+    pub const OFF: Self = Self {
+        time: f32::NAN,
+        basis: [0.0; 3],
+    };
+}
+
 /// The constants of a collar ray with P = 1: K = |A|², √K and Lz = A·z.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CollarRay {
@@ -151,6 +184,9 @@ pub struct Leg {
     pub affine: f32,
     pub steps: u32,
     pub null_error: f32,
+    /// Glow intensity gathered on the leg, and its polarized part before the angle.
+    pub glow: f32,
+    pub polarized: f32,
 }
 
 /// Whether V exceeds 1 on a range: no, yes (at a point, beyond the critical band), or
@@ -180,6 +216,12 @@ pub struct Trace {
     pub steps: u32,
     pub null_error: f32,
     pub status: u32,
+    /// Glow Stokes (I, Q, U) on the camera's screen (e1, d × e1); zero without glow.
+    pub stokes: [f32; 3],
+    /// e1 carried to the end of the ray, in the end's chart.
+    pub basis: [f32; 3],
+    /// Whether Q and U are known: false once a glowing ray crosses a rotating collar.
+    pub polarized: bool,
 }
 
 impl Mouth {
@@ -401,9 +443,20 @@ impl Mouth {
         }
     }
 
+    /// Glow density n(s) = GLOW_DENSITY (1 - (s/L)²)³, zero outside the collar.
+    #[inline(always)]
+    pub fn glow_density(&self, s: f32) -> f32 {
+        let x = s / self.collar[1];
+        // max maps NaN (a thin shell's 0/0) and everything past the joins to 0.
+        let g = (1.0 - x * x).max(0.0);
+        GLOW_DENSITY * g * g * g
+    }
+
     /// Follow a ray inside this mouth's collar from (s, p) until it leaves through the end
     /// at `end` · L (from `outcome`), has gone `max_affine`, or has used `max_steps` steps.
-    /// Leaving through the other end is `UNRESOLVED_NUMERICAL`.
+    /// Leaving through the other end is `UNRESOLVED_NUMERICAL`. With `time` (the coordinate
+    /// time at the start) finite, it gathers the glow at each step's midpoint.
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub fn leg(
         &self,
@@ -413,6 +466,29 @@ impl Mouth {
         end: f32,
         max_affine: f32,
         max_steps: u32,
+        time: f32,
+        sin_cos: impl Fn(f32) -> (f32, f32),
+    ) -> Leg {
+        // Two loops, so the vacuum one carries no glow branch (3% on static collars).
+        if time.is_finite() {
+            self.leg_with::<true>(s, p, ray, end, max_affine, max_steps, time, sin_cos)
+        } else {
+            self.leg_with::<false>(s, p, ray, end, max_affine, max_steps, time, sin_cos)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn leg_with<const GLOW: bool>(
+        &self,
+        s: f32,
+        p: f32,
+        ray: CollarRay,
+        end: f32,
+        max_affine: f32,
+        max_steps: u32,
+        time: f32,
+        sin_cos: impl Fn(f32) -> (f32, f32),
     ) -> Leg {
         let mut out = Leg {
             status: INVALID,
@@ -424,6 +500,8 @@ impl Mouth {
             affine: 0.0,
             steps: 0,
             null_error: 0.0,
+            glow: 0.0,
+            polarized: 0.0,
         };
         let (a, l, spin) = (self.collar[0], self.collar[1], self.collar[3]);
         // The rates scale with u = 1 + ω Lz ≤ 1 + (2|J|/a³) |Lz|, as W ≤ 1 and R ≥ a.
@@ -459,6 +537,22 @@ impl Mouth {
                 return out;
             }
             let h = step.min(max_affine - out.affine);
+            if GLOW {
+                let middle = self.rk4(y, ray, 0.5 * h);
+                let (r, _) = self.radius(middle[0]);
+                let (omega, _) = self.omega(middle[0]);
+                let u = 1.0 + omega * ray.lz;
+                // Emitted at t = τ - λ; the Eulerian emitter measures ν = u.
+                let emitted = time + middle[4] - (out.affine + 0.5 * h);
+                let (_, cos) = sin_cos(core::f32::consts::TAU * emitted / GLOW_PERIOD);
+                let light = h * self.glow_density(middle[0]) * 0.5 * (1.0 + cos) / u;
+                out.glow += light;
+                out.polarized += light * ray.k / (r * r * u * u);
+                if !(u > 0.0 && out.glow.is_finite()) {
+                    out.status = UNRESOLVED_NUMERICAL;
+                    return out;
+                }
+            }
             y = self.rk4(y, ray, h);
             out.affine += h;
             out.steps += 1;
@@ -594,6 +688,39 @@ impl Network {
         (m.apply(n), m.apply(v))
     }
 
+    /// Carry the exterior vector e into `mouth` at the point x on its sphere, as `enter`
+    /// carries the direction.
+    #[inline(always)]
+    pub fn carry_in(
+        &self,
+        mouth: u32,
+        x: [f32; 3],
+        e: [f32; 3],
+        sqrt: impl Fn(f32) -> f32,
+    ) -> [f32; 3] {
+        let m = &self.mouths[mouth as usize];
+        let c = m.center();
+        let n = normalized([x[0] - c[0], x[1] - c[1], x[2] - c[2]], sqrt);
+        m.apply(if m.ids[2] == 0 { e } else { reflect(e, n) })
+    }
+
+    /// Carry the collar vector e out through `mouth` from the collar point n, as `leave`
+    /// carries the direction.
+    #[inline(always)]
+    pub fn carry_out(
+        &self,
+        mouth: u32,
+        n: [f32; 3],
+        e: [f32; 3],
+        sqrt: impl Fn(f32) -> f32,
+    ) -> [f32; 3] {
+        let m = &self.mouths[mouth as usize];
+        normalized(
+            m.apply_transpose(if m.ids[2] == 0 { e } else { reflect(e, n) }),
+            sqrt,
+        )
+    }
+
     /// Leave through `mouth` from the collar point n with collar vector v at radius
     /// r ≥ r_join (past the join by r - r_join, in the flat continuation): the point where
     /// the straight exterior ray crosses the sphere, the exterior direction, and the
@@ -633,7 +760,7 @@ impl Network {
     /// Follow a past-directed ray until it reaches a sky or has gone `max_distance`
     /// (infinite to render). It starts in exterior `region` at x along d, or, for
     /// `region = COLLAR + pair`, inside that pair's collar at coordinate `s`, with unit n = x
-    /// and collar vector d.
+    /// and collar vector d. `glow` adds the collar glow (`Glow::OFF` for vacuum).
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub fn trace(
@@ -644,8 +771,9 @@ impl Network {
         s: f32,
         max_crossings: u32,
         max_distance: f32,
+        glow: Glow,
         sqrt: impl Fn(f32) -> f32 + Copy,
-        sin_cos: impl Fn(f32) -> (f32, f32),
+        sin_cos: impl Fn(f32) -> (f32, f32) + Copy,
     ) -> Trace {
         let mut out = Trace {
             region,
@@ -658,7 +786,11 @@ impl Network {
             steps: 0,
             null_error: 0.0,
             status: INVALID,
+            stokes: [0.0; 3],
+            basis: glow.basis,
+            polarized: true,
         };
+        let glowing = glow.time.is_finite();
         let length = sqrt(dot(d, d));
         let start_ok = if region >= COLLAR {
             let pair = region - COLLAR;
@@ -730,6 +862,8 @@ impl Network {
                     end,
                     max_distance - out.distance,
                     MAX_STEPS - out.steps,
+                    glow.time + out.time,
+                    sin_cos,
                 );
                 out.steps += leg.steps;
                 out.distance += leg.affine;
@@ -747,6 +881,27 @@ impl Network {
                 }
                 let turn = sin_cos(leg.psi);
                 let (n, v) = (spin_about(n, z, turn), spin_about(v, z, turn));
+                if glowing {
+                    out.stokes[0] += leg.glow;
+                    if m.collar[3] != 0.0 {
+                        out.polarized = false;
+                    } else if along > 0.0 {
+                        // Static collar: e1 keeps its parts along b = n × e and along b × v̂,
+                        // and the glow's polarization lies along b × v̂ (∂s on the screen).
+                        let b = cross(out.position, e);
+                        let e1 = out.basis;
+                        let before = normalized(out.direction, sqrt);
+                        let m0 = cross(b, before);
+                        let (c, s) = (dot(e1, m0), dot(cross(before, e1), m0));
+                        out.stokes[1] += GLOW_POLARIZATION * leg.polarized * (c * c - s * s);
+                        out.stokes[2] += GLOW_POLARIZATION * leg.polarized * 2.0 * c * s;
+                        let m1 = cross(b, normalized(v, sqrt));
+                        let along_b = dot(e1, b);
+                        for i in 0..3 {
+                            out.basis[i] = along_b * b[i] + c * m1[i];
+                        }
+                    }
+                }
                 if leg.status != ESCAPED {
                     out.position = n;
                     out.direction = v;
@@ -755,6 +910,9 @@ impl Network {
                     return out;
                 }
                 let end = 2 * pair + u32::from(leg.s > 0.0);
+                if glowing {
+                    out.basis = self.carry_out(end, n, out.basis, sqrt);
+                }
                 let (x, d, back) = self.leave(end, n, v, r, sqrt);
                 out.distance -= back;
                 out.time += back;
@@ -797,6 +955,9 @@ impl Network {
             out.time -= event.s;
             out.crossings += 1;
             let (n, v) = self.enter(event.mouth, hit, d, sqrt);
+            if glowing {
+                out.basis = self.carry_in(event.mouth, hit, out.basis, sqrt);
+            }
             let m = &self.mouths[event.mouth as usize];
             if m.collar[1] > 0.0 {
                 out.region = COLLAR + event.mouth / 2;
@@ -807,6 +968,9 @@ impl Network {
             }
             // A thin shell: straight out of the partner, at no cost in time.
             let partner = m.ids[1];
+            if glowing {
+                out.basis = self.carry_out(partner, n, out.basis, sqrt);
+            }
             let (x, d, _) = self.leave(partner, n, v, m.sphere[3], sqrt);
             out.position = x;
             out.direction = d;

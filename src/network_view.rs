@@ -105,6 +105,8 @@ pub struct NetworkView {
     pub selected: usize,
     /// Show region and status colours instead of the skies.
     pub outcomes: bool,
+    /// The collars' test-dust glow and its clock, when shown (plan item 276).
+    pub glow: Option<f64>,
     /// Why the last move or edit was refused.
     pub notice: Option<String>,
 }
@@ -127,6 +129,7 @@ impl NetworkView {
             net,
             selected: 0,
             outcomes: false,
+            glow: None,
             notice: None,
         }
     }
@@ -512,7 +515,7 @@ impl NetworkView {
         format!(
             "{title}: {} | {at}{selected}{edges}{}\n\
              {model} The camera is moved by hand.\n\
-             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, Ins/Del: add/remove a pair, C: reconnect its far end, PgUp/PgDn: add/remove a region, 1-9: go to region 0-8, T: turn, V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
+             L: scene, click a mouth or Tab: select its pair, Y/U: twist, A/S: spin, O: spin axis, J/K: collar length, N/M: throat radius, G/B: move its mouth here away/closer, Ins/Del: add/remove a pair, C: reconnect its far end, PgUp/PgDn: add/remove a region, 1-9: go to region 0-8, T: turn, D: collar glow (flashes every 8; polarization views show its polarization, grey where a rotating collar leaves it unmeasured), V outcomes (region colour, dimmer per crossing; magenta undecided, red crossing budget, violet near a circular orbit, orange step budget, yellow numerical, green trapped)\n\
              Right-drag: look, scroll/Up/Down: walk through the mouths. Region r shows skybox (current + r), named on the Skies line; a repeated or still-loading sky is tinted. 0: next skybox.",
             scene.name,
             self.notice
@@ -533,6 +536,7 @@ pub enum NetworkAction {
     Axis,
     Turn,
     Outcomes,
+    Glow,
     Move(f64),
     Region(usize),
     AddPair,
@@ -544,9 +548,9 @@ pub enum NetworkAction {
 pub fn apply(view: &mut NetworkView, action: NetworkAction) {
     match action {
         NetworkAction::Scene => {
-            let outcomes = view.outcomes;
+            let (outcomes, glow) = (view.outcomes, view.glow);
             *view = NetworkView::new(view.scene + 1);
-            view.outcomes = outcomes;
+            (view.outcomes, view.glow) = (outcomes, glow);
         }
         NetworkAction::NextPair => view.select_next(),
         NetworkAction::Length(step) => view.length(step),
@@ -556,6 +560,7 @@ pub fn apply(view: &mut NetworkView, action: NetworkAction) {
         NetworkAction::Axis => view.axis(),
         NetworkAction::Turn => view.observer.forward = -view.observer.forward,
         NetworkAction::Outcomes => view.outcomes = !view.outcomes,
+        NetworkAction::Glow => view.glow = view.glow.xor(Some(0.0)),
         NetworkAction::Move(distance) => view.move_mouth(distance),
         NetworkAction::Region(region) => view.enter_region(region),
         NetworkAction::AddPair => view.add_pair(),
@@ -669,6 +674,7 @@ pub fn update_network_controls(
         (KeyCode::KeyS, NetworkAction::Spin(SPIN_STEP)),
         (KeyCode::KeyT, NetworkAction::Turn),
         (KeyCode::KeyV, NetworkAction::Outcomes),
+        (KeyCode::KeyD, NetworkAction::Glow),
         (KeyCode::KeyG, NetworkAction::Move(MOVE_STEP)),
         (KeyCode::KeyB, NetworkAction::Move(-MOVE_STEP)),
         (KeyCode::Insert, NetworkAction::AddPair),
@@ -709,6 +715,9 @@ pub fn update_network_controls(
     if step != 0.0 {
         network.walk(step);
     }
+    if let Some(t) = &mut network.glow {
+        *t += time.delta_secs_f64();
+    }
     // `sync_camera_uniform` resets the accumulation when any of this changed.
 }
 
@@ -722,6 +731,18 @@ mod tests {
             .iter()
             .all(|v| v.is_finite() && (v.length() - 1.0).abs() < 1e-12)
             && o.forward.dot(o.up).abs() < 1e-12
+    }
+
+    #[test]
+    fn d_toggles_the_glow_from_zero_and_a_new_scene_keeps_it() {
+        let mut view = NetworkView::new(0);
+        apply(&mut view, NetworkAction::Glow);
+        assert_eq!(view.glow, Some(0.0));
+        view.glow = Some(3.0);
+        apply(&mut view, NetworkAction::Scene);
+        assert_eq!(view.glow, Some(3.0));
+        apply(&mut view, NetworkAction::Glow);
+        assert_eq!(view.glow, None);
     }
 
     #[test]

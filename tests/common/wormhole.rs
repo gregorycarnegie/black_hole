@@ -414,15 +414,33 @@ fn rotating_cuda_matches_host_traces() {
     assert!(worst < 2e-3 && worst_time <= 1e-3);
 }
 
-/// Runs `bh_test_wormhole_network` on ((x, y, z, region), (d, s)) cases: four Vec4 per
-/// case, then two echoing the header and the last mouth's sphere.
+/// Runs `bh_test_wormhole_network` on ((x, y, z, region), (d, s)) cases without glow: four
+/// Vec4 per case, then two echoing the header and the last mouth's sphere.
 fn run_network(net: &wormhole::network::shared::Network, cases: &[[[f32; 4]; 2]]) -> Vec<[f32; 4]> {
+    let off = [0.0, 0.0, 0.0, f32::NAN];
+    let glowing: Vec<_> = cases.iter().map(|&[x, d]| [x, d, off]).collect();
+    let raw = run_network_glow(net, &glowing);
+    let mut out: Vec<_> = raw
+        .chunks(6)
+        .take(cases.len())
+        .flat_map(|c| c[..4].to_vec())
+        .collect();
+    out.extend_from_slice(&raw[6 * cases.len()..]);
+    out
+}
+
+/// Runs `bh_test_wormhole_network` on ((x, y, z, region), (d, s), (e1, glow time)) cases: six
+/// Vec4 per case, then the two echoes.
+fn run_network_glow(
+    net: &wormhole::network::shared::Network,
+    cases: &[[[f32; 4]; 3]],
+) -> Vec<[f32; 4]> {
     use cudarc::driver::{LaunchConfig, PushKernelArg};
     let cuda = shared_cuda();
     cuda.bind_to_thread();
     let network = cuda.clone_htod(bytemuck::bytes_of(net));
-    let input = cuda.clone_htod(bytemuck::cast_slice::<[[f32; 4]; 2], u8>(cases));
-    let mut output = cuda.alloc_zeros::<u8>((4 * cases.len() + 2) * 16);
+    let input = cuda.clone_htod(bytemuck::cast_slice::<[[f32; 4]; 3], u8>(cases));
+    let mut output = cuda.alloc_zeros::<u8>((6 * cases.len() + 2) * 16);
     let count = cases.len() as u32;
     let mut launch = cuda.stream.launch_builder(&cuda.test_wormhole_network);
     launch.arg(&network);
@@ -439,6 +457,75 @@ fn run_network(net: &wormhole::network::shared::Network, cases: &[[[f32; 4]; 2]]
             .unwrap();
     }
     bytemuck::cast_slice(&cuda.clone_dtoh(&output)).to_vec()
+}
+
+/// Item 276 on the GPU: the collar glow's Stokes intensities, polarization flag and carried
+/// screen vector from `bh_test_wormhole_network` against the host trace, over every scene.
+#[test]
+#[ignore = "requires a CUDA GPU; compares the CUDA network glow with the host"]
+fn network_cuda_glow_matches_host() {
+    use wormhole::network::{scenes, shared};
+    let (mut count, mut glowing, mut worst) = (0, 0, 0.0_f32);
+    for scene in scenes() {
+        let net = scene.validate().unwrap();
+        let p = scene.start.position.map(|v| v as f32);
+        // (start, s): the scene's camera, then two places inside each collar.
+        let mut starts = vec![([p[0], p[1], p[2], scene.start.region as f32], 0.0)];
+        for (pair, length) in net.scene.pairs.iter().map(|p| p.length).enumerate() {
+            let code = (shared::COLLAR + pair as u32) as f32;
+            for f in [-0.6, 0.3].iter().filter(|_| length > 0.0) {
+                starts.push(([0.36, 0.48, 0.8, code], (f * length) as f32));
+            }
+        }
+        let mut cases = Vec::new();
+        for &(start, s) in &starts {
+            for i in 1..24 {
+                for k in 0..24 {
+                    let z = -1.0 + 2.0 * i as f32 / 24.0;
+                    let phi = std::f32::consts::TAU * k as f32 / 24.0 + 0.1;
+                    let r = (1.0 - z * z).sqrt();
+                    let d = [r * phi.cos(), z, r * phi.sin()];
+                    // e1: the horizontal screen axis, orthogonal to d.
+                    let h = (d[0] * d[0] + d[2] * d[2]).sqrt();
+                    let e1 = [-d[2] / h, 0.0, d[0] / h];
+                    let time = 0.37 * (i + k) as f32;
+                    cases.push([start, [d[0], d[1], d[2], s], [e1[0], e1[1], e1[2], time]]);
+                }
+            }
+        }
+        let results = run_network_glow(&net.gpu, &cases);
+        for (n, c) in cases.iter().enumerate() {
+            let [_, dir, _, _, stokes, basis] = [0, 1, 2, 3, 4, 5].map(|j| results[6 * n + j]);
+            let host = net.gpu.trace(
+                c[0][3] as u32,
+                [c[0][0], c[0][1], c[0][2]],
+                [c[1][0], c[1][1], c[1][2]],
+                c[1][3],
+                shared::MAX_CROSSINGS,
+                f32::INFINITY,
+                shared::Glow {
+                    time: c[2][3],
+                    basis: [c[2][0], c[2][1], c[2][2]],
+                },
+                f32::sqrt,
+                f32::sin_cos,
+            );
+            assert_eq!(dir[3] as u32, host.status, "{} case {n}", scene.name);
+            assert_eq!(stokes[3] != 0.0, host.polarized, "{} case {n}", scene.name);
+            let scale = 1.0 + host.stokes[0];
+            for j in 0..3 {
+                worst = worst.max((stokes[j] - host.stokes[j]).abs() / scale);
+                if host.status == shared::ESCAPED && host.polarized {
+                    worst = worst.max((basis[j] - host.basis[j]).abs());
+                }
+            }
+            count += 1;
+            glowing += usize::from(host.stokes[0] > 0.0);
+        }
+    }
+    println!("{count} rays, {glowing} glowing: worst GPU-host Stokes/basis difference {worst:.2e}");
+    assert!(glowing > 100);
+    assert!(worst < 1e-3);
 }
 
 #[test]
@@ -513,6 +600,7 @@ fn network_cuda_matches_host_traces() {
                 s,
                 shared::MAX_CROSSINGS,
                 f32::INFINITY,
+                shared::Glow::OFF,
                 f32::sqrt,
                 f32::sin_cos,
             );
@@ -687,6 +775,7 @@ fn network_crossings_match_lean_checked_fixtures() {
             0.0,
             shared::MAX_CROSSINGS,
             f32::INFINITY,
+            shared::Glow::OFF,
             f32::sqrt,
             f32::sin_cos,
         );
