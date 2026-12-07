@@ -842,16 +842,20 @@ fn sync_compute_textures(
 }
 
 pub(crate) const HDR_SKYBOXES: &[&str] = &[
-    "hdr/HDR_galactic_plane_1.hdr",
-    "hdr/HDR_blue_nebulae_3.hdr",
-    "hdr/HDR_white_local_star_and_nebulae.hdr",
+    "hdr/gaia_dr3_6k.exr",
+    "hdr/halpha_nebulae_6k.exr",
+    "hdr/twomass_ir_8k.exr",
+    "hdr/eso_milky_way_6k.exr",
+    "hdr/starmap_2020_4k.exr",
 ];
 
 pub(crate) const SKYBOX_NAMES: &[&str] = &[
     "Checker Grid",
-    "Galactic Plane",
-    "Blue Nebula",
-    "Star Field",
+    "Gaia Milky Way",
+    "H-alpha Nebula",
+    "2MASS Infrared",
+    "ESO Milky Way",
+    "Deep Star Map",
 ];
 
 fn make_checker_skybox(images: &mut Assets<Image>) -> Handle<Image> {
@@ -1507,7 +1511,7 @@ mod tests {
         assert_eq!(data.packed.len(), 1);
         assert_eq!(data.packed[0].handle.as_ref(), Some(&handles[3]));
         assert_eq!(data.packed[0].bytes.len(), 8 * 4 * 16);
-        assert!(data.labels.contains("region 2: Star Field"));
+        assert!(data.labels.contains(&format!("region 2: {}", SKYBOX_NAMES[3])));
         app.world_mut()
             .resource_mut::<crate::bridge::BridgeView>()
             .mode = crate::bridge::SimulationView::BlackHoles;
@@ -1575,6 +1579,63 @@ mod tests {
             let bright = (x / 32 + y / 32) % 2 == 0;
             let level = if bright { 8.0 } else { 0.02 };
             prop_assert_eq!(texel, vec![level, level, level, 1.0]);
+        }
+    }
+
+    #[test]
+    fn hdr_skyboxes_match_names_and_all_exrs_decode_to_rgba32f() {
+        assert_eq!(SKYBOX_NAMES.len(), HDR_SKYBOXES.len() + 1);
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for rel in HDR_SKYBOXES {
+            assert!(assets_dir.join(rel).is_file(), "missing skybox asset {rel}");
+        }
+
+        let expected_dims = [
+            ("hdr/gaia_dr3_6k.exr", (6144, 3072)),
+            ("hdr/halpha_nebulae_6k.exr", (6144, 3072)),
+            ("hdr/twomass_ir_8k.exr", (8192, 4096)),
+            ("hdr/eso_milky_way_6k.exr", (6000, 3000)),
+            ("hdr/starmap_2020_4k.exr", (4096, 2048)),
+        ];
+        assert_eq!(expected_dims.len(), HDR_SKYBOXES.len());
+
+        for (rel, (exp_w, exp_h)) in expected_dims {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                bevy::image::ImagePlugin::default(),
+            ));
+            let handle: Handle<Image> = app.world().resource::<AssetServer>().load(rel);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut data = SkyboxData::default();
+            loop {
+                app.update();
+                let images = app.world().resource::<Assets<Image>>();
+                if update_skybox_data(&handle, images, &mut data) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{rel} did not load");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!((data.width, data.height), (exp_w, exp_h), "{rel} dimensions");
+            assert_eq!(
+                data.bytes.len(),
+                (exp_w as usize) * (exp_h as usize) * 16,
+                "{rel} byte length"
+            );
+
+            let mut max_rgb = 0.0_f32;
+            for px in data.bytes.as_chunks::<16>().0.iter().step_by(31) {
+                let r = f32::from_ne_bytes(px[0..4].try_into().unwrap());
+                let g = f32::from_ne_bytes(px[4..8].try_into().unwrap());
+                let b = f32::from_ne_bytes(px[8..12].try_into().unwrap());
+                let a = f32::from_ne_bytes(px[12..16].try_into().unwrap());
+                assert!(r.is_finite() && g.is_finite() && b.is_finite(), "{rel} non-finite");
+                assert!(r >= 0.0 && g >= 0.0 && b >= 0.0 && a == 1.0, "{rel} out of bounds");
+                max_rgb = max_rgb.max(r).max(g).max(b);
+            }
+            assert!(max_rgb >= 0.99, "{rel} unexpectedly dim max {max_rgb}");
         }
     }
 

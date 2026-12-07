@@ -1249,8 +1249,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::wraps_back(UiAction::SkyboxPrev, 0, 3)]
-    #[case::wraps_forward(UiAction::SkyboxNext, 3, 0)]
+    #[case::wraps_back(UiAction::SkyboxPrev, 0, SKYBOX_NAMES.len() - 1)]
+    #[case::wraps_forward(UiAction::SkyboxNext, SKYBOX_NAMES.len() - 1, 0)]
     #[case::next(UiAction::SkyboxNext, 1, 2)]
     fn skybox_buttons_cycle_and_bind_the_image(
         #[case] action: UiAction,

@@ -4,7 +4,7 @@ version = "0.7.0"
 edition = "2024"
 
 [dependencies]
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["exr"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 libloading = { version = "0.9.1", optional = true }

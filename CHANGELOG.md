@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Replaced the three synthetic `.hdr` space skyboxes in `assets/hdr/` with five real astronomical half-float OpenEXR (`.exr`) all-sky surveys (**Gaia Milky Way** 6K from ESA Gaia DR3, **H-alpha Nebula** 6K from WHAM/SHASSA/VTSS, **2MASS Infrared** 8K, **ESO Milky Way** 6K from GigaGalaxy `eso0932a`, and NASA SVS #4851 **Deep Star Map** 4K in J2000 celestial coordinates) and enabled Bevy's `exr` loader.
+
 ## 0.7.0 - 2026-12-07
 
 ### Added
