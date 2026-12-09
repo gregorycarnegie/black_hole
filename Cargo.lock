@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "black_hole"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "black_hole_app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bevy",
  "black_hole_play",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "black_hole_play"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bevy",
  "black_hole",
@@ -2112,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "black_hole_render"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bevy",
  "bindgen",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "black_hole_scene"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bevy",
  "black_hole",
