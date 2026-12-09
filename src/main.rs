@@ -7,14 +7,37 @@ mod bridge;
 mod camera;
 mod compute;
 mod controller;
+mod fly;
+mod game;
 mod grid;
+mod menu;
 mod network_view;
 mod simulation;
 mod swarm;
 mod throats;
 mod ui;
 
-fn main() {
+fn main() -> AppExit {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--entry N` opens the menu's entry N, `--game` the game, no flags (or `--menu`)
+    // the menu, and any other flags the black-hole simulator.
+    let entry = if let Some(i) = args.iter().position(|arg| arg == "--entry") {
+        let entry = args.get(i + 1).and_then(|n| n.parse::<usize>().ok());
+        Some(
+            entry
+                .filter(|&n| n < menu::ENTRIES.len())
+                .expect("--entry takes a menu index"),
+        )
+    } else if args.iter().any(|arg| arg == "--game") {
+        menu::ENTRIES
+            .iter()
+            .position(|e| e.2 == menu::Scene::Salvage)
+    } else if args.first().is_none_or(|arg| arg == "--menu") {
+        None
+    } else {
+        let black_holes = menu::Scene::Simulator(bridge::SimulationView::BlackHoles);
+        menu::ENTRIES.iter().position(|e| e.2 == black_holes)
+    };
     let profiling = std::env::args_os().any(|arg| arg == "--profile-renderer");
     // Turns off guarded single-Kerr early capture, which is on by default.
     let full_trace = std::env::args_os().any(|arg| arg == "--full-trace");
@@ -34,10 +57,11 @@ fn main() {
     let band_legs = std::env::args_os().any(|arg| arg == "--band-legs");
     let mut window = Window {
         title: "Black Hole".into(),
-        resolution: (800u32, 600u32).into(),
+        resolution: (1280u32, 720u32).into(),
         ..default()
     };
     if profiling {
+        window.resolution = (800u32, 600u32).into();
         window.present_mode = bevy::window::PresentMode::AutoNoVsync;
         // `--profile-size 960x540` sets the timed image size (default 800x600).
         let args: Vec<_> = std::env::args().collect();
@@ -65,8 +89,12 @@ fn main() {
     .add_plugins(grid::GridPlugin)
     .add_plugins(compute::GeodesicComputePlugin)
     .add_plugins(ui::UiPlugin)
+    .add_plugins((menu::MenuPlugin { entry }, game::GamePlugin, fly::FlyPlugin))
     .add_systems(Startup, setup_fps_ui)
-    .add_systems(Update, update_fps_text);
+    .add_systems(
+        Update,
+        update_fps_text.run_if(menu::showing(menu::Screen::Simulator)),
+    );
     if profiling {
         compute::profile::install(&mut app);
     }
@@ -81,7 +109,7 @@ fn main() {
             band_legs,
         );
     }
-    app.run();
+    app.run()
 }
 
 /// Marker for the on-screen FPS counter.
@@ -103,6 +131,7 @@ fn setup_fps_ui(mut commands: Commands) {
         },
         TextColor(Color::WHITE),
         FpsText,
+        menu::SimulatorUi,
     ));
 }
 

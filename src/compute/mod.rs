@@ -292,6 +292,7 @@ impl Plugin for GeodesicComputePlugin {
         app.add_systems(
             Update,
             (
+                celestial_skies_in_wormholes.after(crate::bridge::BridgeInput),
                 cycle_skybox,
                 (cycle_render_scale, sync_compute_textures).chain(),
             ),
@@ -907,6 +908,30 @@ fn load_skyboxes(
     });
 }
 
+/// Entering a wormhole view on the checker grid moves to the first survey, so the near,
+/// far and network region skies are successive, distinct surveys (B can still pick the grid).
+fn celestial_skies_in_wormholes(
+    view: Option<Res<crate::bridge::BridgeView>>,
+    mut last: Local<crate::bridge::SimulationView>,
+    set: Option<ResMut<SkyboxSet>>,
+    mut active: ResMut<SkyboxImage>,
+) {
+    let (Some(view), Some(mut set)) = (view, set) else {
+        return;
+    };
+    if view.mode == *last {
+        return;
+    }
+    *last = view.mode;
+    if view.mode != crate::bridge::SimulationView::BlackHoles
+        && set.current == 0
+        && set.handles.len() > 1
+    {
+        set.current = 1;
+        active.0 = set.handles[1].clone();
+    }
+}
+
 /// Press B (gamepad A) to cycle through the loaded HDR skyboxes; in the network view,
 /// where B moves a mouth, the key is 0.
 fn cycle_skybox(
@@ -1463,6 +1488,33 @@ mod tests {
         );
         assert_eq!(app.world().resource::<SkyboxImage>().0, handles[expected]);
         assert!(app.world().resource::<OrbitalCamera>().is_moving);
+    }
+
+    #[test]
+    fn wormhole_views_open_on_a_survey_not_the_checker_grid() {
+        use crate::bridge::{BridgeView, SimulationView};
+        let mut images = Assets::<Image>::default();
+        let handles: Vec<_> = (0..3).map(|_| images.add(Image::default())).collect();
+        let mut app = App::new();
+        app.init_resource::<BridgeView>()
+            .insert_resource(SkyboxImage(handles[0].clone()))
+            .insert_resource(SkyboxSet {
+                handles: handles.clone(),
+                current: 0,
+            })
+            .add_systems(Update, celestial_skies_in_wormholes);
+        let current = |app: &mut App, mode| {
+            app.world_mut().resource_mut::<BridgeView>().mode = mode;
+            app.update();
+            app.world().resource::<SkyboxSet>().current
+        };
+        assert_eq!(current(&mut app, SimulationView::BlackHoles), 0);
+        assert_eq!(current(&mut app, SimulationView::MouthNetwork), 1);
+        assert_eq!(app.world().resource::<SkyboxImage>().0, handles[1]);
+        // Picking the grid inside a wormhole view sticks until the view changes.
+        app.world_mut().resource_mut::<SkyboxSet>().current = 0;
+        assert_eq!(current(&mut app, SimulationView::MouthNetwork), 0);
+        assert_eq!(current(&mut app, SimulationView::Ellis), 1);
     }
 
     #[test]

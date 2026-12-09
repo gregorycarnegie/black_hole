@@ -182,7 +182,9 @@ impl Plugin for SimulationPlugin {
             .init_resource::<DiskConfig>()
             .add_systems(
                 FixedUpdate,
-                gravity_system.run_if(crate::bridge::black_hole_view),
+                gravity_system
+                    .run_if(crate::bridge::black_hole_view)
+                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
             )
             .add_systems(
                 Update,
@@ -195,6 +197,7 @@ impl Plugin for SimulationPlugin {
                 )
                     .chain()
                     .run_if(crate::bridge::black_hole_view)
+                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator))
                     .after(crate::bridge::BridgeInput),
             );
     }

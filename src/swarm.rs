@@ -33,6 +33,16 @@ pub(crate) struct Swarm {
     /// Trace the swarm with RT cores (OptiX) instead of the software BVH. Only
     /// builds with `--features optix` act on it.
     pub rtx: bool,
+    /// Bodies the game has picked up, by index; the renderer skips them.
+    pub collected: Vec<bool>,
+}
+
+/// Hides picked-up bodies: a negative radius fails `swarm_body_hit`'s first reach test.
+// shortcut: hidden bodies keep their BVH boxes and the brute-force cost; filter them out of the trees if counts grow.
+pub(crate) fn hide_collected(bodies: &mut [GpuSwarmBody], collected: &[bool]) {
+    for (body, _) in bodies.iter_mut().zip(collected).filter(|(_, c)| **c) {
+        body.axis_b[3] = -1.0e4;
+    }
 }
 
 impl Swarm {
@@ -262,7 +272,12 @@ impl Plugin for SwarmPlugin {
             rtx: std::env::args_os().any(|arg| arg == "--optix"),
             ..default()
         })
-        .add_systems(Update, (cycle_swarm, advance_swarm).chain());
+        .add_systems(
+            Update,
+            (cycle_swarm, advance_swarm)
+                .chain()
+                .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+        );
     }
 }
 
@@ -443,6 +458,19 @@ mod tests {
             let c = body.center(early + s * span);
             let r = f64::from(body.axis_b[3]);
             prop_assert!((0..3).all(|k| f64::from(lo[k]) <= c[k] - r && c[k] + r <= f64::from(hi[k])));
+        }
+    }
+
+    #[test]
+    fn hidden_bodies_fail_the_kernels_first_reach_test() {
+        let mut bodies = swarm_bodies(64, 0.82, 3.0);
+        let collected: Vec<bool> = (0..64).map(|i| i % 3 == 0).collect();
+        hide_collected(&mut bodies, &collected);
+        for (body, hidden) in bodies.iter().zip(&collected) {
+            // `swarm_body_hit` skips when orbit_r + radius < near_r (>= 0), with the
+            // radius padded by at most r turn² / 8 for a turn under π.
+            let padded = body.axis_b[3] + 0.125 * body.axis_a[3] * std::f32::consts::PI.powi(2);
+            assert_eq!(body.axis_a[3] + padded < 0.0, *hidden);
         }
     }
 

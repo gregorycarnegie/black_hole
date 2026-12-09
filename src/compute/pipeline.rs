@@ -181,7 +181,13 @@ impl SwarmDevice {
 
     /// Uploads the bodies at camera `time`, with their BVHs unless `brute_force`,
     /// and returns the bodies.
-    fn upload(&mut self, count: u32, spin: f32, time: f64, brute_force: bool) -> Vec<GpuSwarmBody> {
+    fn upload(
+        &mut self,
+        (count, collected): (u32, &[bool]),
+        spin: f32,
+        time: f64,
+        brute_force: bool,
+    ) -> Vec<GpuSwarmBody> {
         fn write(buffer: &mut CudaSlice<u8>, bytes: &[u8]) {
             let cuda = shared_cuda();
             if buffer.len() == bytes.len() {
@@ -190,7 +196,8 @@ impl SwarmDevice {
                 *buffer = cuda.clone_htod(bytes);
             }
         }
-        let bodies = swarm_bodies(count, spin, time);
+        let mut bodies = swarm_bodies(count, spin, time);
+        crate::swarm::hide_collected(&mut bodies, collected);
         write(&mut self.bodies, bytemuck::cast_slice(&bodies));
         self.count = count;
         self.slices = 0;
@@ -462,9 +469,12 @@ pub fn prepare_bind_group(sources: GeodesicSources, gpu_images: Res<RenderAssets
         // OptiX builds its own motion GAS, so skip the software BVH then.
         let optix = pipeline.use_optix(swarm.rtx);
         #[cfg_attr(not(feature = "optix"), allow(unused_variables))]
-        let bodies = pipeline
-            .swarm
-            .upload(swarm.count, disk_config.spin, swarm.time, optix);
+        let bodies = pipeline.swarm.upload(
+            (swarm.count, &swarm.collected),
+            disk_config.spin,
+            swarm.time,
+            optix,
+        );
         #[cfg(feature = "optix")]
         if optix {
             pipeline.optix_bodies = bodies;
@@ -2473,7 +2483,7 @@ mod swarm_gpu {
     /// The device holding `swarm_bodies(count, SPIN, 1000.0)`.
     fn device(count: u32, brute_force: bool) -> SwarmDevice {
         let mut device = SwarmDevice::new();
-        device.upload(count, SPIN, 1000.0, brute_force);
+        device.upload((count, &[]), SPIN, 1000.0, brute_force);
         device
     }
 

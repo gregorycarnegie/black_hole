@@ -60,6 +60,8 @@ pub struct OrbitalCamera {
     pub frequency_ghz: f32,
     pub faraday_depth: f32,
     pub conversion_depth: f32,
+    /// A free pose (the game's ship or suit) that replaces the orbit when set.
+    pub pose: Option<Transform>,
 }
 
 impl Default for OrbitalCamera {
@@ -81,6 +83,7 @@ impl Default for OrbitalCamera {
             frequency_ghz: 230.0,
             faraday_depth: 1.0,
             conversion_depth: 0.3,
+            pose: None,
         }
     }
 }
@@ -88,6 +91,9 @@ impl Default for OrbitalCamera {
 impl OrbitalCamera {
     /// Camera position in world space. Trig computed in f64; result cast to Vec3 (f32).
     pub fn position(&self) -> Vec3 {
+        if let Some(pose) = self.pose {
+            return pose.translation;
+        }
         let elev = self.elevation.clamp(0.01, PI - 0.01);
         Vec3::new(
             (self.radius * elev.sin() * self.azimuth.cos()) as f32,
@@ -97,15 +103,24 @@ impl OrbitalCamera {
     }
 
     pub fn forward(&self) -> Vec3 {
-        (Vec3::ZERO - self.position()).normalize()
+        match self.pose {
+            Some(pose) => *pose.forward(),
+            None => (Vec3::ZERO - self.position()).normalize(),
+        }
     }
 
     pub fn right(&self) -> Vec3 {
-        self.forward().cross(Vec3::Y).normalize()
+        match self.pose {
+            Some(pose) => *pose.right(),
+            None => self.forward().cross(Vec3::Y).normalize(),
+        }
     }
 
     pub fn up(&self) -> Vec3 {
-        self.right().cross(self.forward())
+        match self.pose {
+            Some(pose) => *pose.up(),
+            None => self.right().cross(self.forward()),
+        }
     }
 
     pub fn tan_half_fov(&self) -> f32 {
@@ -275,7 +290,7 @@ fn sync_camera_transform(
     let Ok(mut transform) = query.single_mut() else {
         return;
     };
-    *transform = Transform::from_translation(cam.position()).looking_at(Vec3::ZERO, Vec3::Y);
+    *transform = Transform::from_translation(cam.position()).looking_to(cam.forward(), cam.up());
 }
 
 #[cfg(test)]

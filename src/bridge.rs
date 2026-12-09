@@ -15,6 +15,10 @@ impl Plugin for BridgePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BridgeView>()
             .add_plugins(ExtractResourcePlugin::<BridgeView>::default())
+            .configure_sets(
+                Update,
+                BridgeInput.run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+            )
             .add_systems(Startup, setup_controls)
             .add_systems(
                 Update,
@@ -32,7 +36,8 @@ impl Plugin for BridgePlugin {
                     crate::throats::draw_throat_controls,
                     crate::throats::draw_throat_plot,
                 )
-                    .after(BridgeInput),
+                    .after(BridgeInput)
+                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
             );
     }
 }
@@ -156,6 +161,7 @@ fn setup_controls(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.95)),
+            crate::menu::SimulatorUi,
         ))
         .with_children(|panel| {
             panel.spawn((
@@ -205,6 +211,13 @@ fn setup_controls(mut commands: Commands) {
                 });
             crate::throats::spawn_buttons(panel);
         });
+}
+
+/// Opens on `mode` as if the player had pressed W until it came up.
+pub(crate) fn start_in(view: &mut BridgeView, cam: &mut OrbitalCamera, mode: SimulationView) {
+    while view.mode != mode {
+        apply_action(view, cam, BridgeAction::Toggle);
+    }
 }
 
 fn apply_action(view: &mut BridgeView, cam: &mut OrbitalCamera, action: BridgeAction) {
@@ -432,6 +445,18 @@ Skies: {}",
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_in_reaches_every_menu_view() {
+        for (_, _, scene) in crate::menu::ENTRIES {
+            let crate::menu::Scene::Simulator(mode) = scene else {
+                continue;
+            };
+            let (mut view, mut cam) = (BridgeView::default(), OrbitalCamera::default());
+            start_in(&mut view, &mut cam, mode);
+            assert_eq!(view.mode, mode);
+        }
+    }
 
     #[test]
     #[ignore = "requires a GPU; renders the complete bridge scene offscreen"]

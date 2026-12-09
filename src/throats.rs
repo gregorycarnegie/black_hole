@@ -97,6 +97,24 @@ impl Observer {
         };
         self.l = (self.l + side * distance).clamp(-CAMERA_LIMIT, CAMERA_LIMIT);
     }
+
+    /// Moves by the local-frame vector `step` along a geodesic of dl² + R(l)² dΩ²,
+    /// to first order, given R and dR/dl here. The l part changes l; the rest turns the
+    /// position about the throat by |step⊥| / R and transports the view with it: in
+    /// the plane of motion the view turns (1 - R') times as far, so at a throat (R' = 0)
+    /// it turns with the position and in flat space (R' = 1) it keeps its direction.
+    pub fn fly(&mut self, step: DVec3, (radius, slope): (f64, f64)) {
+        let along = step.dot(self.normal);
+        let across = step - along * self.normal;
+        let length = across.length();
+        if length > 1e-12 {
+            let axis = self.normal.cross(across / length);
+            let angle = length / radius;
+            self.normal = (DQuat::from_axis_angle(axis, angle) * self.normal).normalize();
+            self.rotate(DQuat::from_axis_angle(axis, (1.0 - slope) * angle), false);
+        }
+        self.l = (self.l + along).clamp(-CAMERA_LIMIT, CAMERA_LIMIT);
+    }
 }
 
 #[derive(Clone)]
@@ -218,7 +236,7 @@ impl ThroatView {
         )
     }
 
-    fn select(&mut self, preset: usize) {
+    pub(crate) fn select(&mut self, preset: usize) {
         self.preset = preset % presets().len();
         self.custom = None;
         self.notice = None;

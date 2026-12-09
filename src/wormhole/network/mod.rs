@@ -698,6 +698,22 @@ fn collar(a: (usize, Vec3), b: (usize, Vec3), radius: f64, length: f64) -> Pair 
     }
 }
 
+/// `regions` flat regions in a ring: a collar joins each region's +x mouth to the next
+/// region's -x mouth, so flying along +x visits every region and comes back.
+pub fn ring(regions: usize) -> Scene {
+    Scene {
+        name: "Ring of regions",
+        regions,
+        pairs: (0..regions)
+            .map(|i| {
+                let next = (i + 1) % regions;
+                collar((i, [12.0, 0.0, 0.0]), (next, [-12.0, 0.0, 0.0]), 2.0, 4.0)
+            })
+            .collect(),
+        start: start(0, [0.0, 0.0, 24.0]),
+    }
+}
+
 #[cfg(test)]
 mod glow_tests;
 #[cfg(test)]

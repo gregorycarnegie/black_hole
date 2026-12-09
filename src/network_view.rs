@@ -94,6 +94,32 @@ impl Observer {
             .normalize();
         true
     }
+
+    /// Walks `distance` towards `heading`, given in the camera's (right, up, forward)
+    /// components, keeping the view: the frame turns onto the heading, walks (which
+    /// transports it through any mouth), then turns back by the same camera-relative
+    /// rotation. Refused moves leave the camera where it was.
+    pub fn fly(&mut self, net: &Validated, heading: DVec3, distance: f64) -> bool {
+        let world = |o: &Self, c: DVec3| c.x * o.right() + c.y * o.up + c.z * o.forward;
+        let local =
+            |o: &Self, v: DVec3| DVec3::new(v.dot(o.right()), v.dot(o.up), v.dot(o.forward));
+        let direction = world(self, heading).normalize();
+        let turn = DQuat::from_rotation_arc(self.forward, direction);
+        let mut moved = Self {
+            forward: direction,
+            up: (turn * self.up - direction * direction.dot(turn * self.up)).normalize(),
+            ..*self
+        };
+        let (forward, up) = (local(&moved, self.forward), local(&moved, self.up));
+        if !moved.walk(net, distance) {
+            return false;
+        }
+        let (forward, up) = (world(&moved, forward).normalize(), world(&moved, up));
+        moved.up = (up - forward * forward.dot(up)).normalize();
+        moved.forward = forward;
+        *self = moved;
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -126,11 +152,17 @@ impl Default for NetworkView {
 impl NetworkView {
     pub fn new(scene: usize) -> Self {
         let scene = scene % scenes().len();
-        let net = scenes()[scene]
-            .validate()
-            .expect("every network scene validates");
         Self {
             scene,
+            ..Self::from_scene(scenes()[scene].clone())
+        }
+    }
+
+    /// A view of `scene`, which must validate; L then steps on through the presets.
+    pub fn from_scene(scene: Scene) -> Self {
+        let net = scene.validate().expect("the network scene validates");
+        Self {
+            scene: 0,
             observer: Observer::start(&net),
             net,
             selected: 0,

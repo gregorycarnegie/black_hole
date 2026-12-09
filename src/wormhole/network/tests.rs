@@ -964,3 +964,12 @@ fn one_ray_crosses_collars_with_different_spin_axes() {
     assert!(both > 0, "some rays enter both collars");
     assert!(moved > 0, "pair 1's axis matters");
 }
+
+#[rstest]
+fn rings_validate_and_every_region_has_a_way_on_and_back(#[values(2, 3, 4, 5)] regions: usize) {
+    let net = ring(regions).validate().unwrap();
+    for region in 0..regions {
+        let ends = net.scene.pairs.iter().flat_map(|p| &p.ends);
+        assert_eq!(ends.filter(|e| e.region == region).count(), 2, "{region}");
+    }
+}

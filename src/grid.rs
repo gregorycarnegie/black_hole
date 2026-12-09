@@ -15,7 +15,8 @@ impl Plugin for GridPlugin {
                     draw_spacetime_grid.run_if(crate::bridge::black_hole_view),
                 )
                     .chain()
-                    .after(crate::bridge::BridgeInput),
+                    .after(crate::bridge::BridgeInput)
+                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
             );
     }
 }
