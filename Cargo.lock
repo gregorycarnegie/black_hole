@@ -2074,16 +2074,68 @@ dependencies = [
 name = "black_hole"
 version = "0.7.0"
 dependencies = [
+ "bytemuck",
+ "cudarc",
+ "googletest",
+ "libm",
+ "num-bigint 0.5.1",
+ "num-rational",
+ "proptest",
+ "rstest",
+]
+
+[[package]]
+name = "black_hole_app"
+version = "0.7.0"
+dependencies = [
+ "bevy",
+ "black_hole_play",
+ "black_hole_render",
+ "black_hole_scene",
+ "mutants 0.0.4",
+ "rstest",
+]
+
+[[package]]
+name = "black_hole_play"
+version = "0.7.0"
+dependencies = [
+ "bevy",
+ "black_hole",
+ "black_hole_render",
+ "black_hole_scene",
+ "googletest",
+ "mutants 0.0.4",
+ "proptest",
+ "rstest",
+]
+
+[[package]]
+name = "black_hole_render"
+version = "0.7.0"
+dependencies = [
  "bevy",
  "bindgen",
+ "black_hole",
+ "black_hole_scene",
  "bytemuck",
  "cudarc",
  "googletest",
  "libloading 0.9.1",
- "libm",
  "mutants 0.0.4",
- "num-bigint 0.5.1",
- "num-rational",
+ "proptest",
+ "rstest",
+]
+
+[[package]]
+name = "black_hole_scene"
+version = "0.7.0"
+dependencies = [
+ "bevy",
+ "black_hole",
+ "bytemuck",
+ "googletest",
+ "mutants 0.0.4",
  "proptest",
  "rstest",
 ]

@@ -184,7 +184,7 @@ impl Plugin for SimulationPlugin {
                 FixedUpdate,
                 gravity_system
                     .run_if(crate::bridge::black_hole_view)
-                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+                    .run_if(crate::screen::showing(crate::screen::Screen::Simulator)),
             )
             .add_systems(
                 Update,
@@ -197,7 +197,7 @@ impl Plugin for SimulationPlugin {
                 )
                     .chain()
                     .run_if(crate::bridge::black_hole_view)
-                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator))
+                    .run_if(crate::screen::showing(crate::screen::Screen::Simulator))
                     .after(crate::bridge::BridgeInput),
             );
     }
@@ -283,7 +283,7 @@ fn binary_black_holes(spins: [BinarySpin; 2], phase: f32) -> [SimObject; 2] {
     ]
 }
 
-pub(crate) fn scene_objects(
+pub fn scene_objects(
     spin: f32,
     include_debug_bodies: bool,
     binary_enabled: bool,

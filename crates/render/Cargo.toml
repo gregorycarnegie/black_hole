@@ -1,0 +1,25 @@
+[package]
+name = "black_hole_render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+black_hole.workspace = true
+black_hole_scene.workspace = true
+bevy.workspace = true
+bytemuck.workspace = true
+cudarc.workspace = true
+libloading = { workspace = true, optional = true }
+
+[dev-dependencies]
+googletest.workspace = true
+mutants.workspace = true
+proptest.workspace = true
+rstest.workspace = true
+
+[build-dependencies]
+bindgen = { workspace = true, optional = true }
+
+[features]
+# Experimental OptiX ray queries. Needs OPTIX_ROOT pointing at the OptiX SDK headers.
+optix = ["dep:libloading", "dep:bindgen"]

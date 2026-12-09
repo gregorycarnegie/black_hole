@@ -28,7 +28,7 @@ impl Plugin for UiPlugin {
                 update_value_displays,
                 update_toggle_buttons,
             )
-                .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+                .run_if(crate::screen::showing(crate::screen::Screen::Simulator)),
         );
     }
 }
@@ -166,7 +166,7 @@ fn setup_panel(mut commands: Commands) {
             },
             BackgroundColor(PANEL_BG),
             BlackHoleControls,
-            crate::menu::SimulatorUi,
+            crate::screen::SimulatorUi,
         ))
         .with_children(|root| {
             root.spawn((
@@ -316,7 +316,7 @@ fn setup_panel(mut commands: Commands) {
             },
             BackgroundColor(PANEL_BG),
             BlackHoleControls,
-            crate::menu::SimulatorUi,
+            crate::screen::SimulatorUi,
         ))
         .with_children(|root| {
             spawn_cycle_row(

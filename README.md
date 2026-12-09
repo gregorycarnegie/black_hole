@@ -158,7 +158,17 @@ CI runs Rust lint and CPU tests on Linux and Windows and the Python verification
 
 ## How it works
 
-The renderer runs on CUDA. The kernels are written in Rust in `tools/cuda/kernels.rs` and compiled ahead of time to PTX (`src/compute/kernels.ptx`) by [cuda-oxide](https://github.com/NVIDIA/cuda-rust). At startup the app loads that PTX through the NVIDIA driver with [cudarc](https://github.com/coreylowman/cudarc). Each frame, `src/compute/pipeline.rs` uploads the camera, the Kerr and accretion-disk parameters and the scene objects. It then launches a kernel with one thread per pixel, which traces that pixel's ray through curved spacetime. `bh_accumulate` (`src/compute/accumulate.rs`) blends successive frames of a still camera, each jittered by a fraction of a pixel, for anti-aliasing and converts the result to 8-bit colour. The frame is then uploaded to the texture that Bevy shows as a fullscreen sprite.
+The code is a Cargo workspace in layers, each depending only on the ones before it:
+
+| Crate | Folder | Contents |
+|---|---|---|
+| `black_hole` | `src/` (root) | Physics with no Bevy: Kerr geodesics, certified capture, wormhole and network geometry, the CUDA module loader and the checked-in PTX. |
+| `black_hole_scene` | `crates/scene` | Bevy state shared by everything above: camera, current view, bodies, swarm, input helpers, which screen is shown. |
+| `black_hole_render` | `crates/render` | The CUDA (and optional OptiX) renderer and the skies. |
+| `black_hole_play` | `crates/play` | The simulator's panels and grid, the salvage game and the wormhole flights. |
+| `black_hole_app` | `crates/app` | The start menu and the `black_hole` binary. |
+
+The renderer runs on CUDA. The kernels are written in Rust in `tools/cuda/kernels.rs` and compiled ahead of time to PTX (`src/compute/kernels.ptx`) by [cuda-oxide](https://github.com/NVIDIA/cuda-rust). At startup the app loads that PTX through the NVIDIA driver with [cudarc](https://github.com/coreylowman/cudarc). Each frame, `crates/render/src/compute/pipeline.rs` uploads the camera, the Kerr and accretion-disk parameters and the scene objects. It then launches a kernel with one thread per pixel, which traces that pixel's ray through curved spacetime. `bh_accumulate` (`crates/render/src/compute/accumulate.rs`) blends successive frames of a still camera, each jittered by a fraction of a pixel, for anti-aliasing and converts the result to 8-bit colour. The frame is then uploaded to the texture that Bevy shows as a fullscreen sprite.
 
 Both modes use the same past-directed null geodesic solver in Cartesian ingoing Kerr–Schild coordinates. The covariant metric is `g = η + Σᵢ 2 Hᵢ lᵢ ⊗ lᵢ`; sequential rank-one inversion retains the cross terms of the combined metric. Each embedded Dormand–Prince 5(4) step evolves position, covariant momentum, and a parallel-transported screen vector using analytic spatial metric derivatives. Geometry and disk thickness limit the step; the difference between the fifth- and fourth-order solutions, formed from the stages, estimates position, momentum and screen errors; invalid stages or failed error/null checks trigger step halving. `--rk4-controller` restores the earlier step-doubling RK4 controller for one release. Horizon excision replaces the old enlarged shadow spheres. Rays that exhaust their iteration budget, fail numerical checks, or wind more than 14 rad around the hole (too close to the critical orbit to classify) are dark, rather than incorrectly sampling the sky.
 

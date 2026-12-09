@@ -31,7 +31,7 @@ Tests that need an NVIDIA GPU are marked `#[ignore = "requires a CUDA GPU"]`, an
 cargo test --release -- --ignored
 ```
 
-Benchmark tests print their timings with `--nocapture`, for example `cargo test --release --bin black_hole -- --ignored swarm_bvh_against_brute_force --nocapture`. Record measured speed changes in [RENDERING_PERFORMANCE.md](RENDERING_PERFORMANCE.md).
+Benchmark tests print their timings with `--nocapture`, for example `cargo test --release -p black_hole_render -- --ignored swarm_bvh_against_brute_force --nocapture`. Record measured speed changes in [RENDERING_PERFORMANCE.md](RENDERING_PERFORMANCE.md).
 
 ## Changing the CUDA kernels
 

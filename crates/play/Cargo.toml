@@ -1,0 +1,19 @@
+[package]
+name = "black_hole_play"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+black_hole.workspace = true
+black_hole_scene.workspace = true
+black_hole_render.workspace = true
+bevy.workspace = true
+
+[dev-dependencies]
+googletest.workspace = true
+mutants.workspace = true
+proptest.workspace = true
+rstest.workspace = true
+
+[features]
+optix = ["black_hole_render/optix"]

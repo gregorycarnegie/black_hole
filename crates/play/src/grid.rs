@@ -16,7 +16,7 @@ impl Plugin for GridPlugin {
                 )
                     .chain()
                     .after(crate::bridge::BridgeInput)
-                    .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+                    .run_if(crate::screen::showing(crate::screen::Screen::Simulator)),
             );
     }
 }

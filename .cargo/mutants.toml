@@ -3,9 +3,9 @@
 # Layout/spawn functions use `#[cfg_attr(test, mutants::skip)]` instead: as of cargo-mutants
 # 27.1, `exclude_re` does not filter "delete field" mutants.
 exclude_globs = [
-    "src/main.rs",               # window setup and FPS text
-    "src/compute/pipeline.rs",   # render-world GPU dispatch; only the ignored GPU test reaches it
-    "src/compute/accumulate.rs", # same
+    "crates/app/src/main.rs",    # window setup and FPS text
+    "crates/render/src/compute/pipeline.rs",   # render-world GPU dispatch; only the ignored GPU test reaches it
+    "crates/render/src/compute/accumulate.rs", # same
 ]
 exclude_re = [
     "impl Plugin for",                       # plugin wiring; covered by the app smoke run

@@ -1,0 +1,3 @@
+[env]
+# Bevy loads assets/ from here, not from the running crate's folder.
+BEVY_ASSET_ROOT = { value = "", relative = true }

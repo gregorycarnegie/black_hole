@@ -82,7 +82,7 @@ struct Run {
     samples: Vec<f64>,
 }
 
-pub(crate) fn install(app: &mut App) {
+pub fn install(app: &mut App) {
     let args: Vec<_> = std::env::args().collect();
     let target = args
         .iter()

@@ -236,7 +236,7 @@ impl ThroatView {
         )
     }
 
-    pub(crate) fn select(&mut self, preset: usize) {
+    pub fn select(&mut self, preset: usize) {
         self.preset = preset % presets().len();
         self.custom = None;
         self.notice = None;

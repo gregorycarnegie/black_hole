@@ -1,5 +1,7 @@
 ##### Rust
 /target/
+# Test images and CSVs written relative to a member crate's folder.
+/crates/*/target/
 /tools/cuda/oxide/target/
 /tools/cuda/oxide/*.ll
 /tools/cuda/oxide/*.ptx

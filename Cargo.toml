@@ -1,23 +1,52 @@
-[package]
-name = "black_hole"
+# The physics library (no Bevy) is the root package; the app is split into layers:
+# scene (shared state) -> render (CUDA/OptiX) -> play (simulator panels, game,
+# flights) -> app (menu and the `black_hole` binary).
+[workspace]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+# Separate GPU tool projects with their own toolchains.
+exclude = ["tools/cuda/oxide", "tools/optix"]
+resolver = "3"
+
+[workspace.package]
 version = "0.7.0"
 edition = "2024"
 
-[dependencies]
+[workspace.dependencies]
+black_hole = { path = "." }
+black_hole_scene = { path = "crates/scene" }
+black_hole_render = { path = "crates/render" }
+black_hole_play = { path = "crates/play" }
 bevy = { version = "0.20.1", features = ["exr"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
-libloading = { version = "0.9.1", optional = true }
+libloading = "0.9.1"
 # Same cube root on every platform: the Windows CRT's `cbrtf` misses the Lean bound.
 libm = "0.2.16"
 num-bigint = "0.5.1"
-
-[dev-dependencies]
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
 googletest = "0.14.4"
 num-rational = "0.4.2"
 mutants = "0.0.4"
 proptest = "1.12.0"
 rstest = "0.29.1"
+
+[package]
+name = "black_hole"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+cudarc.workspace = true
+libm.workspace = true
+num-bigint.workspace = true
+
+[dev-dependencies]
+googletest.workspace = true
+num-rational.workspace = true
+proptest.workspace = true
+rstest.workspace = true
 
 # Fast compiles in dev
 [profile.dev]
@@ -25,10 +54,3 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
-
-[build-dependencies]
-bindgen = { version = "0.73.2", optional = true, default-features = false, features = ["runtime"] }
-
-[features]
-# Experimental OptiX ray queries. Needs OPTIX_ROOT pointing at the OptiX SDK headers.
-optix = ["dep:libloading", "dep:bindgen"]

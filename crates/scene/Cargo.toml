@@ -1,0 +1,15 @@
+[package]
+name = "black_hole_scene"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+black_hole.workspace = true
+bevy.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+googletest.workspace = true
+mutants.workspace = true
+proptest.workspace = true
+rstest.workspace = true

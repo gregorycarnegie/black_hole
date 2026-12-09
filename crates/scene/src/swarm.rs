@@ -14,7 +14,7 @@ use bevy::{
 use crate::camera::OrbitalCamera;
 
 /// Body counts the K key and the panel cycle through.
-pub(crate) const SWARM_COUNTS: [u32; 4] = [0, 256, 1024, 4096];
+pub const SWARM_COUNTS: [u32; 4] = [0, 256, 1024, 4096];
 /// Coordinate time, in r_g/c, per real second.
 const TIME_SCALE: f64 = 20.0;
 /// Outside every Kerr ISCO (at most 9 r_g), so early capture stays valid, and
@@ -26,7 +26,7 @@ const MAX_BODY_RADIUS: f32 = 0.5;
 
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct Swarm {
+pub struct Swarm {
     pub count: u32,
     /// Coordinate time at the camera, in r_g/c.
     pub time: f64,
@@ -39,14 +39,14 @@ pub(crate) struct Swarm {
 
 /// Hides picked-up bodies: a negative radius fails `swarm_body_hit`'s first reach test.
 // shortcut: hidden bodies keep their BVH boxes and the brute-force cost; filter them out of the trees if counts grow.
-pub(crate) fn hide_collected(bodies: &mut [GpuSwarmBody], collected: &[bool]) {
+pub fn hide_collected(bodies: &mut [GpuSwarmBody], collected: &[bool]) {
     for (body, _) in bodies.iter_mut().zip(collected).filter(|(_, c)| **c) {
         body.axis_b[3] = -1.0e4;
     }
 }
 
 impl Swarm {
-    pub(crate) fn step(&mut self, forward: bool) {
+    pub fn step(&mut self, forward: bool) {
         let index = SWARM_COUNTS
             .iter()
             .position(|&count| count == self.count)
@@ -63,7 +63,7 @@ impl Swarm {
 /// Matches `SwarmBody` in `tools/cuda/kernels.rs`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct GpuSwarmBody {
+pub struct GpuSwarmBody {
     /// Orbital axis at phase 0, then orbit radius.
     pub axis_a: [f32; 4],
     /// Direction of motion at phase 0, then body radius.
@@ -74,7 +74,7 @@ pub(crate) struct GpuSwarmBody {
 
 impl GpuSwarmBody {
     /// Centre at camera-relative coordinate time `t`.
-    pub(crate) fn center(&self, t: f64) -> [f64; 3] {
+    pub fn center(&self, t: f64) -> [f64; 3] {
         let angle = f64::from(self.orbit[0]) + f64::from(self.orbit[1]) * t;
         let (sin, cos) = angle.sin_cos();
         let r = f64::from(self.axis_a[3]);
@@ -110,7 +110,7 @@ impl GpuSwarmBody {
 const SLICE_WIDTH: f64 = 8.0;
 const STEP_SPAN: f64 = 12.0;
 /// Rays older than SLICES × SLICE_WIDTH fall back to brute force.
-pub(crate) const SLICES: u32 = 40;
+pub const SLICES: u32 = 40;
 const LEAF_SIZE: usize = 4;
 /// Slice trees are cached on a grid of absolute coordinate time with spacing
 /// SLICE_WIDTH / TREES_PER_SLICE: tree m covers [m GRID - TREE_SPAN, m GRID], which
@@ -121,13 +121,13 @@ const TREES_PER_SLICE: u32 = 4;
 const GRID: f64 = SLICE_WIDTH / TREES_PER_SLICE as f64;
 const TREE_SPAN: f64 = SLICE_WIDTH + STEP_SPAN + GRID;
 /// Slice k uses tree `newest - k TREES_PER_SLICE`, so this many trees are live.
-pub(crate) const TREE_SLOTS: usize = ((SLICES - 1) * TREES_PER_SLICE + 1) as usize;
+pub const TREE_SLOTS: usize = ((SLICES - 1) * TREES_PER_SLICE + 1) as usize;
 
 /// One slice's bounding-volume hierarchy in the kernel's layout: node i is
 /// `nodes[2i]` (minimum, then the right child or first item as bits) and
 /// `nodes[2i + 1]` (maximum, then 0 or the leaf's item count as bits).
 #[derive(Default)]
-pub(crate) struct SwarmBvh {
+pub struct SwarmBvh {
     pub nodes: Vec<[f32; 4]>,
     pub items: Vec<u32>,
 }
@@ -135,7 +135,7 @@ pub(crate) struct SwarmBvh {
 /// Slice trees cached by absolute time, tree m in slot m mod TREE_SLOTS of the
 /// device buffers, so a frame builds and uploads only the trees new to it.
 #[derive(Default)]
-pub(crate) struct SwarmTrees {
+pub struct SwarmTrees {
     /// Body count and spin bits the held trees were built for.
     key: Option<(u32, u32)>,
     /// Tree index held in each slot.
@@ -147,7 +147,7 @@ pub(crate) struct SwarmTrees {
 impl SwarmTrees {
     /// Readies the trees for camera time `time`. Returns each slice's root and the
     /// newly built trees with their slots, linked for those slots.
-    pub(crate) fn update(
+    pub fn update(
         &mut self,
         count: u32,
         spin: f32,
@@ -220,7 +220,7 @@ fn slice_tree(count: u32, spin: f32, m: i64) -> SwarmBvh {
 /// stays within radii [inner - spread dt^2, outer + spread dt^2] over a step of
 /// duration dt, including the sagitta padding of the per-body test. The margins
 /// cover rounding.
-pub(crate) fn swarm_belt(bodies: &[GpuSwarmBody]) -> (f32, f32, f32) {
+pub fn swarm_belt(bodies: &[GpuSwarmBody]) -> (f32, f32, f32) {
     let (mut inner, mut outer, mut spread) = (f32::INFINITY, 0.0_f32, 0.0_f32);
     for body in bodies {
         let (orbit, radius, omega) = (body.axis_a[3], body.axis_b[3], body.orbit[1]);
@@ -276,7 +276,7 @@ impl Plugin for SwarmPlugin {
             Update,
             (cycle_swarm, advance_swarm)
                 .chain()
-                .run_if(crate::menu::showing(crate::menu::Screen::Simulator)),
+                .run_if(crate::screen::showing(crate::screen::Screen::Simulator)),
         );
     }
 }
@@ -309,7 +309,7 @@ fn unit_randoms<const N: usize>(index: u32) -> [f32; N] {
 
 /// Bodies on a thick belt, prograde about +y, with phases at camera time `time`.
 // shortcut: inclined orbits use the Kerr equatorial frequency and are not geodesics; switch to Kerr circular-orbit data if the physics matters.
-pub(crate) fn swarm_bodies(count: u32, spin: f32, time: f64) -> Vec<GpuSwarmBody> {
+pub fn swarm_bodies(count: u32, spin: f32, time: f64) -> Vec<GpuSwarmBody> {
     (0..count)
         .map(|index| {
             let [u_radius, u_node, u_tilt, u_phase, u_size, u_albedo] = unit_randoms(index);

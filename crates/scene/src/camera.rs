@@ -172,7 +172,7 @@ fn setup_cameras(mut commands: Commands, gizmo_store: Option<ResMut<GizmoConfigS
 }
 
 #[allow(clippy::too_many_arguments)] // Bevy system parameters
-pub(crate) fn update_orbital_camera(
+pub fn update_orbital_camera(
     mut cam: ResMut<OrbitalCamera>,
     mouse_button: Res<ButtonInput<MouseButton>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
@@ -244,7 +244,7 @@ pub(crate) fn update_orbital_camera(
     }
 }
 
-pub(crate) const ITER_PRESETS: &[u32] = &[8_000, 10_000, 12_000, 14_000, 16_000, 18_000];
+pub const ITER_PRESETS: &[u32] = &[8_000, 10_000, 12_000, 14_000, 16_000, 18_000];
 
 /// Press , / . to step the geodesic iteration cap down / up through presets.
 fn cycle_max_iter(keys: Res<ButtonInput<KeyCode>>, mut cam: ResMut<OrbitalCamera>) {

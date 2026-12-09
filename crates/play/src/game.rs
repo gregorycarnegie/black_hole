@@ -12,7 +12,7 @@ use bevy::{
 use crate::{
     camera::{OrbitalCamera, PerspectiveCamera},
     controller::{active_gamepad, flight, grab_cursor, held, mouse_captured, tapped},
-    menu::{Screen, fresh_scene, lone_black_hole, showing},
+    screen::{Screen, fresh_scene, lone_black_hole, showing},
     simulation::DiskConfig,
     swarm::{GpuSwarmBody, Swarm, swarm_bodies},
 };

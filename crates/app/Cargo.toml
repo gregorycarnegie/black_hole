@@ -1,0 +1,21 @@
+[package]
+name = "black_hole_app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "black_hole"
+path = "src/main.rs"
+
+[dependencies]
+black_hole_scene.workspace = true
+black_hole_render.workspace = true
+black_hole_play.workspace = true
+bevy.workspace = true
+
+[dev-dependencies]
+mutants.workspace = true
+rstest.workspace = true
+
+[features]
+optix = ["black_hole_play/optix"]

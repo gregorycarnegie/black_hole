@@ -10,10 +10,10 @@ const LOOK_SPEED: f32 = 0.002;
 const PAD_LOOK_SPEED: f32 = 2.0;
 const ROLL_SPEED: f32 = 1.2;
 
-pub(crate) fn held(pad: Option<&Gamepad>, button: GamepadButton) -> f32 {
+pub fn held(pad: Option<&Gamepad>, button: GamepadButton) -> f32 {
     f32::from(pad.is_some_and(|pad| pad.pressed(button)))
 }
-pub(crate) fn tapped(pad: Option<&Gamepad>, button: GamepadButton) -> bool {
+pub fn tapped(pad: Option<&Gamepad>, button: GamepadButton) -> bool {
     pad.is_some_and(|pad| pad.just_pressed(button))
 }
 fn keys_axis(keys: &ButtonInput<KeyCode>, negative: KeyCode, positive: KeyCode) -> f32 {
@@ -23,7 +23,7 @@ fn keys_axis(keys: &ButtonInput<KeyCode>, negative: KeyCode, positive: KeyCode) 
 /// One frame of six-axis flight input, in the camera's local axes (x right, y up,
 /// z back, as Bevy's `Transform`).
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Flight {
+pub struct Flight {
     /// Thrust, each component in [-1, 1].
     pub push: Vec3,
     /// This frame's turn about x (pitch), y (yaw) and z (roll), in radians.
@@ -33,7 +33,7 @@ pub(crate) struct Flight {
 
 /// Keyboard and mouse (when the cursor is captured) plus the pad: left stick thrust,
 /// right stick look, bumpers up/down, D-pad roll unless `pad_rolls` is off, LT brake.
-pub(crate) fn flight(
+pub fn flight(
     keys: &ButtonInput<KeyCode>,
     mouse: &AccumulatedMouseMotion,
     mouse_look: bool,
@@ -70,7 +70,7 @@ pub(crate) fn flight(
 }
 
 /// A click captures the mouse for looking; Escape frees it.
-pub(crate) fn grab_cursor(
+pub fn grab_cursor(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
@@ -88,7 +88,7 @@ pub(crate) fn grab_cursor(
     }
 }
 
-pub(crate) fn mouse_captured(cursor: &Query<&CursorOptions, With<PrimaryWindow>>) -> bool {
+pub fn mouse_captured(cursor: &Query<&CursorOptions, With<PrimaryWindow>>) -> bool {
     cursor
         .single()
         .is_ok_and(|cursor| cursor.grab_mode != CursorGrabMode::None)

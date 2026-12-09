@@ -3,19 +3,12 @@ use bevy::{
     prelude::*,
 };
 
-mod bridge;
-mod camera;
-mod compute;
-mod controller;
-mod fly;
-mod game;
-mod grid;
 mod menu;
-mod network_view;
-mod simulation;
-mod swarm;
-mod throats;
-mod ui;
+
+// The lower layers under their old crate paths, so `crate::bridge::…` still resolves.
+use black_hole_play::{bridge_controls, fly, game, grid, ui};
+use black_hole_render::compute;
+use black_hole_scene::{bridge, camera, controller, screen, simulation, swarm};
 
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,18 +18,18 @@ fn main() -> AppExit {
         let entry = args.get(i + 1).and_then(|n| n.parse::<usize>().ok());
         Some(
             entry
-                .filter(|&n| n < menu::ENTRIES.len())
+                .filter(|&n| n < screen::ENTRIES.len())
                 .expect("--entry takes a menu index"),
         )
     } else if args.iter().any(|arg| arg == "--game") {
-        menu::ENTRIES
+        screen::ENTRIES
             .iter()
-            .position(|e| e.2 == menu::Scene::Salvage)
+            .position(|e| e.2 == screen::Scene::Salvage)
     } else if args.first().is_none_or(|arg| arg == "--menu") {
         None
     } else {
-        let black_holes = menu::Scene::Simulator(bridge::SimulationView::BlackHoles);
-        menu::ENTRIES.iter().position(|e| e.2 == black_holes)
+        let black_holes = screen::Scene::Simulator(bridge::SimulationView::BlackHoles);
+        screen::ENTRIES.iter().position(|e| e.2 == black_holes)
     };
     let profiling = std::env::args_os().any(|arg| arg == "--profile-renderer");
     // Turns off guarded single-Kerr early capture, which is on by default.
@@ -85,7 +78,7 @@ fn main() -> AppExit {
     .add_plugins(camera::OrbitalCameraPlugin)
     .add_plugins(simulation::SimulationPlugin)
     .add_plugins(swarm::SwarmPlugin)
-    .add_plugins(bridge::BridgePlugin)
+    .add_plugins(bridge_controls::BridgePlugin)
     .add_plugins(grid::GridPlugin)
     .add_plugins(compute::GeodesicComputePlugin)
     .add_plugins(ui::UiPlugin)
@@ -93,7 +86,7 @@ fn main() -> AppExit {
     .add_systems(Startup, setup_fps_ui)
     .add_systems(
         Update,
-        update_fps_text.run_if(menu::showing(menu::Screen::Simulator)),
+        update_fps_text.run_if(screen::showing(screen::Screen::Simulator)),
     );
     if profiling {
         compute::profile::install(&mut app);
@@ -131,7 +124,7 @@ fn setup_fps_ui(mut commands: Commands) {
         },
         TextColor(Color::WHITE),
         FpsText,
-        menu::SimulatorUi,
+        screen::SimulatorUi,
     ));
 }
 

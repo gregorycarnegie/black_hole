@@ -17,7 +17,7 @@ use cudarc::driver::{CudaFunction, LaunchConfig, PushKernelArg};
 
 use super::cuda::shared_cuda;
 
-pub(crate) struct Optix {
+pub struct Optix {
     table: sys::OptixFunctionTable,
     context: sys::OptixDeviceContext,
     _library: libloading::Library,
@@ -49,7 +49,7 @@ fn open_runtime() -> Result<libloading::Library, String> {
 }
 
 impl Optix {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         type Query = unsafe extern "C" fn(
             abi: i32,
             options: u32,
@@ -137,7 +137,7 @@ struct SegmentQueries {
     backoff: f32,
 }
 
-const PROGRAMS_PTX: &str = include_str!("../../tools/optix/black_hole_optix_programs.ptx");
+const PROGRAMS_PTX: &str = include_str!("../../../../tools/optix/black_hole_optix_programs.ptx");
 const SBT_HEADER: usize = 32;
 const SBT_RECORD: usize = 48;
 /// Keyframes cover camera-relative times [TIME_BEGIN, TIME_END].
@@ -148,7 +148,7 @@ const KEYS: u16 = 53;
 const STEP_SPAN: f32 = 12.0;
 
 /// One compiled pipeline answering swarm segment queries with RT cores.
-pub(crate) struct SegmentPipeline {
+pub struct SegmentPipeline {
     optix: Optix,
     pipeline: sys::OptixPipeline,
     groups: [sys::OptixProgramGroup; 4],
@@ -171,7 +171,7 @@ impl SegmentPipeline {
         (module, pipeline)
     }
 
-    pub(crate) fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let optix = Optix::new()?;
         let t = &optix.table;
         let (module_options, pipeline_options) = Self::compile_options();
@@ -422,7 +422,7 @@ impl SegmentPipeline {
     /// Hit colour and flag for each segment pair, as `bh_test_swarm_segment` returns.
     /// Also returns the launch time in milliseconds.
     #[cfg(test)]
-    pub(crate) fn query(
+    pub fn query(
         &self,
         segments: &[[f32; 4]],
         bodies: &[crate::swarm::GpuSwarmBody],
@@ -494,7 +494,7 @@ impl SegmentPipeline {
 }
 
 /// Device pointers and sizes for one swarm frame.
-pub(crate) struct RenderInputs {
+pub struct RenderInputs {
     pub out_image: u64,
     pub cam: u64,
     pub disk: u64,
@@ -507,7 +507,7 @@ pub(crate) struct RenderInputs {
 
 /// What one frame took, for benchmarks.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct RenderStats {
+pub struct RenderStats {
     /// Host time to build and upload the motion GAS, in ms.
     pub build_ms: f64,
     /// Steps the first pass queued for OptiX.
@@ -522,7 +522,7 @@ const QUEUE_ENTRIES: u32 = (512 << 20) / 96;
 /// may meet it, one OptiX launch tests the queue, and `bh_swarm_first_hit` /
 /// `bh_swarm_apply` redo the pixels whose earliest hit was a queued step. Bands
 /// keep the queue within QUEUE_ENTRIES.
-pub(crate) struct OptixRender {
+pub struct OptixRender {
     pipeline: SegmentPipeline,
     record: CudaFunction,
     first_hit: CudaFunction,
@@ -543,7 +543,7 @@ unsafe impl Send for OptixRender {}
 unsafe impl Sync for OptixRender {}
 
 impl OptixRender {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let module = &shared_cuda().module;
         let load = |name: &str| {
             module
@@ -567,7 +567,7 @@ impl OptixRender {
     }
 
     /// Renders one frame into `inputs.out_image`.
-    pub(crate) fn render(
+    pub fn render(
         &mut self,
         inputs: &RenderInputs,
         bodies: &[crate::swarm::GpuSwarmBody],

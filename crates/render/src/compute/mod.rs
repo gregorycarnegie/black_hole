@@ -17,7 +17,7 @@ mod network_sky;
 #[cfg(feature = "optix")]
 mod optix;
 mod pipeline;
-pub(crate) mod profile;
+pub mod profile;
 #[cfg(test)]
 mod verification;
 use pipeline::{dispatch_geodesic, init_geodesic_pipeline, prepare_bind_group};
@@ -43,7 +43,7 @@ pub(super) struct RayExperiments {
     band_legs: bool,
 }
 
-pub(crate) fn enable_ray_experiments(
+pub fn enable_ray_experiments(
     app: &mut App,
     full_trace: bool,
     no_far_field: bool,
@@ -229,7 +229,7 @@ struct StillFrameCounter(u32);
 /// Fraction of the window resolution used for compute textures (0.25–1.0).
 /// Press `[` / `]` to cycle through presets at runtime.
 #[derive(Resource)]
-pub(crate) struct RenderScale(pub(crate) f32);
+pub struct RenderScale(pub f32);
 
 impl Default for RenderScale {
     fn default() -> Self {
@@ -757,7 +757,7 @@ fn update_skybox_data(
     true
 }
 
-pub(crate) const SCALE_PRESETS: &[f32] = &[0.25, 0.5, 0.75, 1.0];
+pub const SCALE_PRESETS: &[f32] = &[0.25, 0.5, 0.75, 1.0];
 
 /// Press `-` / `=` to step render scale down / up through 25 % → 50 % → 75 % → 100 %.
 fn cycle_render_scale(keys: Res<ButtonInput<KeyCode>>, mut scale: ResMut<RenderScale>) {
@@ -842,7 +842,7 @@ fn sync_compute_textures(
     );
 }
 
-pub(crate) const HDR_SKYBOXES: &[&str] = &[
+pub const HDR_SKYBOXES: &[&str] = &[
     "hdr/gaia_dr3_6k.exr",
     "hdr/halpha_nebulae_6k.exr",
     "hdr/twomass_ir_8k.exr",
@@ -850,7 +850,7 @@ pub(crate) const HDR_SKYBOXES: &[&str] = &[
     "hdr/starmap_2020_4k.exr",
 ];
 
-pub(crate) const SKYBOX_NAMES: &[&str] = &[
+pub const SKYBOX_NAMES: &[&str] = &[
     "Checker Grid",
     "Gaia Milky Way",
     "H-alpha Nebula",
@@ -1637,7 +1637,7 @@ mod tests {
     #[test]
     fn hdr_skyboxes_match_names_and_all_exrs_decode_to_rgba32f() {
         assert_eq!(SKYBOX_NAMES.len(), HDR_SKYBOXES.len() + 1);
-        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         for rel in HDR_SKYBOXES {
             assert!(assets_dir.join(rel).is_file(), "missing skybox asset {rel}");
         }

@@ -14,8 +14,8 @@ use crate::{
     bridge::{BridgeView, SimulationView},
     controller::{active_gamepad, flight, grab_cursor, mouse_captured},
     game::BRAKE_RATE,
-    menu::{Choice, ENTRIES, Scene, Screen, fresh_scene, showing},
     network_view::NetworkView,
+    screen::{Choice, ENTRIES, Scene, Screen, fresh_scene, showing},
 };
 
 /// Thrust and top speed, in scene units (the Ellis throat radius is 4).

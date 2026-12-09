@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- A start menu over a turning black hole: the salvage game, four wormhole flights and the six simulator views, in one window. Switching keeps the window, the GPU context and the loaded skies; Backspace, pad Start (outside the simulator) or the on-screen Menu button returns to it.
+- Salvage, a first game (`--game`): fly a ship from the cockpit, go out on EVA, and collect orbiting debris (the swarm) to sell for upgrades.
+- Wormhole flights: the ship's keyboard and controller controls drive the Ellis, double-throat, rotating and network cameras, so you can fly through throats and mouths. The network flight is a ring of 2 to 5 regions chosen in the menu, each with its own sky.
+
 ### Changed
 
+- The project is a Cargo workspace: the physics library `black_hole` at the root, then `black_hole_scene`, `black_hole_render`, `black_hole_play` and `black_hole_app` (the `black_hole` binary) under `crates/`. `.cargo/config.toml` sets `BEVY_ASSET_ROOT` so `cargo run` still finds `assets/`.
+- Wormhole views open on the survey skies instead of the checker grid, so each flat region shows a distinct sky.
 - Replaced the three synthetic `.hdr` space skyboxes in `assets/hdr/` with five real astronomical half-float OpenEXR (`.exr`) all-sky surveys (**Gaia Milky Way** 6K from ESA Gaia DR3, **H-alpha Nebula** 6K from WHAM/SHASSA/VTSS, **2MASS Infrared** 8K, **ESO Milky Way** 6K from GigaGalaxy `eso0932a`, and NASA SVS #4851 **Deep Star Map** 4K in J2000 celestial coordinates) and enabled Bevy's `exr` loader.
 
 ## 0.7.0 - 2026-12-07
