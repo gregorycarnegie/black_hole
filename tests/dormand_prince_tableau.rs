@@ -1,7 +1,7 @@
-//! The Dormand–Prince literals in `tools/cuda/kernels.rs` must be the rationals whose
+//! The Dormand–Prince literals in `tools/cuda/kernels/geodesic.rs` must be the rationals whose
 //! order conditions `verification/BlackHole/DormandPrince.lean` proves.
 
-const KERNELS: &str = include_str!("../tools/cuda/kernels.rs");
+const KERNELS: &str = include_str!("../tools/cuda/kernels/geodesic.rs");
 const LEAN: &str = include_str!("../verification/BlackHole/DormandPrince.lean");
 
 /// A reduced fraction.
