@@ -142,7 +142,7 @@ fn spawn_menu_button(mut commands: Commands) {
                 padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
                 ..default()
             },
-            BackgroundColor(IDLE),
+            BackgroundColor(CARD),
             children![(
                 Text::new("Menu (Backspace)"),
                 TextFont {
@@ -161,9 +161,40 @@ struct Selected(usize);
 #[derive(Component)]
 struct Entry(usize);
 
-const IDLE: Color = Color::srgba(0.04, 0.05, 0.08, 0.72);
-const ACTIVE: Color = Color::srgba(0.16, 0.3, 0.42, 0.9);
-const DIM: Color = Color::srgb(0.6, 0.66, 0.72);
+/// Dark charcoal cards and a gold selection edge: readable over any sky, even the
+/// white checker tiles.
+const CARD: Color = Color::srgba(0.063, 0.071, 0.094, 0.88);
+const CARD_SELECTED: Color = Color::srgba(0.11, 0.13, 0.17, 0.95);
+const EDGE: Color = Color::srgba(1.0, 1.0, 1.0, 0.09);
+const GOLD: Color = Color::srgb(0.97, 0.76, 0.38);
+const SUBTITLE: Color = Color::srgba(1.0, 1.0, 1.0, 0.78);
+const DIM: Color = Color::srgba(1.0, 1.0, 1.0, 0.62);
+/// Wide enough for every title; two columns leave the right third to the hole.
+const CARD_WIDTH: f32 = 340.0;
+/// How far the menu camera looks left of the hole, so it sits right of centre.
+const LOOK_ASIDE: f32 = 0.47;
+
+/// The border every card has; the selected one gets a thick gold left edge.
+fn card_border() -> UiRect {
+    UiRect {
+        left: Val::Px(3.0),
+        ..UiRect::all(Val::Px(1.0))
+    }
+}
+
+fn card_colors(selected: bool, quit: bool) -> (Color, BorderColor) {
+    match (selected, quit) {
+        (true, _) => (
+            CARD_SELECTED,
+            BorderColor {
+                left: GOLD,
+                ..BorderColor::all(GOLD.with_alpha(0.45))
+            },
+        ),
+        (false, true) => (Color::NONE, BorderColor::all(Color::NONE)),
+        (false, false) => (CARD, BorderColor::all(EDGE)),
+    }
+}
 
 #[cfg_attr(test, mutants::skip)] // entity spawning only
 fn setup(mut commands: Commands, choice: Res<Choice>) {
@@ -176,8 +207,13 @@ fn setup(mut commands: Commands, choice: Res<Choice>) {
                 ..default()
             },
             TextColor(color),
+            TextShadow {
+                offset: Vec2::splat(1.5),
+                color: Color::BLACK.with_alpha(0.8),
+            },
         )
     };
+    let shade = Color::srgba(0.0, 0.0, 0.02, 0.86);
     commands
         .spawn((
             Node {
@@ -185,10 +221,16 @@ fn setup(mut commands: Commands, choice: Res<Choice>) {
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
-                padding: UiRect::left(Val::Percent(7.0)),
-                row_gap: Val::Px(6.0),
+                padding: UiRect::left(Val::Percent(6.0)),
+                row_gap: Val::Px(8.0),
                 ..default()
             },
+            // A scrim behind the menu that fades out before the hole.
+            BackgroundGradient::from(LinearGradient::to_right(vec![
+                ColorStop::percent(shade, 0.0),
+                ColorStop::percent(shade.with_alpha(0.7), 45.0),
+                ColorStop::percent(shade.with_alpha(0.0), 72.0),
+            ])),
             DespawnOnExit(Screen::Menu),
         ))
         .with_children(|menu| {
@@ -199,27 +241,34 @@ fn setup(mut commands: Commands, choice: Res<Choice>) {
                 ..default()
             };
             let entry = |index: usize, title: &str, about: &str| {
+                let (background, border) = card_colors(false, false);
                 (
                     (
                         Button,
                         Hovered::default(),
                         Entry(index),
                         Node {
-                            width: Val::Px(400.0),
+                            width: Val::Px(CARD_WIDTH),
                             padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)),
+                            border: card_border(),
                             flex_direction: FlexDirection::Column,
                             ..default()
                         },
-                        BackgroundColor(IDLE),
+                        BackgroundColor(background),
+                        border,
                     ),
                     Children::spawn((
                         Spawn(text(title, 20.0, Color::WHITE)),
-                        SpawnIter((!about.is_empty()).then(|| text(about, 13.0, DIM)).into_iter()),
+                        SpawnIter(
+                            (!about.is_empty())
+                                .then(|| text(about, 13.0, SUBTITLE))
+                                .into_iter(),
+                        ),
                     )),
                 )
             };
             menu.spawn(Node {
-                column_gap: Val::Px(28.0),
+                column_gap: Val::Px(24.0),
                 ..default()
             })
             .with_children(|columns| {
@@ -230,37 +279,74 @@ fn setup(mut commands: Commands, choice: Res<Choice>) {
                         if matches!(scene, Scene::Simulator(_)) {
                             continue;
                         }
-                        left.spawn(entry(index, title, about));
-                        if network_flight(index) {
-                            let step = |by: isize, label: &str| {
-                                (
-                                    Button,
-                                    RegionStep(by),
+                        if !network_flight(index) {
+                            left.spawn(entry(index, title, about));
+                            continue;
+                        }
+                        // The region stepper docks under its card, as one block.
+                        let step = |by: isize, label: &str| {
+                            (
+                                Button,
+                                RegionStep(by),
+                                Node {
+                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(0.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(CARD_SELECTED),
+                                BorderColor::all(EDGE),
+                                children![text(label, 16.0, Color::WHITE)],
+                            )
+                        };
+                        left.spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        })
+                        .with_children(|block| {
+                            block.spawn(entry(index, title, about));
+                            block
+                                .spawn((
                                     Node {
-                                        padding: UiRect::axes(Val::Px(10.0), Val::Px(1.0)),
+                                        width: Val::Px(CARD_WIDTH),
+                                        column_gap: Val::Px(10.0),
+                                        align_items: AlignItems::Center,
+                                        padding: UiRect::axes(Val::Px(14.0), Val::Px(5.0)),
+                                        border: UiRect {
+                                            top: Val::Px(0.0),
+                                            ..card_border()
+                                        },
                                         ..default()
                                     },
-                                    BackgroundColor(IDLE),
-                                    children![text(label, 16.0, Color::WHITE)],
-                                )
-                            };
-                            left.spawn(Node {
-                                column_gap: Val::Px(10.0),
-                                align_items: AlignItems::Center,
-                                padding: UiRect::left(Val::Px(14.0)),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                row.spawn(step(-1, "-"));
-                                row.spawn((
-                                    text(&regions_label(choice.regions), 14.0, DIM),
-                                    RegionsLabel,
-                                ));
-                                row.spawn(step(1, "+"));
-                            });
-                        }
+                                    BackgroundColor(CARD),
+                                    BorderColor::all(EDGE),
+                                ))
+                                .with_children(|row| {
+                                    row.spawn(step(-1, "-"));
+                                    row.spawn((
+                                        text(&regions_label(choice.regions), 14.0, SUBTITLE),
+                                        RegionsLabel,
+                                    ));
+                                    row.spawn(step(1, "+"));
+                                });
+                        });
                     }
-                    left.spawn(entry(QUIT, "Quit", ""));
+                    // Quit: smaller, and without a card until it is selected.
+                    let (background, border) = card_colors(false, true);
+                    left.spawn((
+                        Button,
+                        Hovered::default(),
+                        Entry(QUIT),
+                        Node {
+                            align_self: AlignSelf::FlexStart,
+                            margin: UiRect::top(Val::Px(6.0)),
+                            padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)),
+                            border: card_border(),
+                            ..default()
+                        },
+                        BackgroundColor(background),
+                        border,
+                        children![text("Quit", 16.0, DIM)],
+                    ));
                 });
                 columns.spawn(column()).with_children(|right| {
                     right.spawn(text("SIMULATOR: EDITING CONTROLS", 14.0, DIM));
@@ -271,10 +357,16 @@ fn setup(mut commands: Commands, choice: Res<Choice>) {
                     }
                 });
             });
-            menu.spawn(text(
-                "Mouse, arrows + Enter, or D-pad + A; left/right sets the network's regions.   Backspace, Start or the Menu button returns here.",
-                13.0,
-                DIM,
+            menu.spawn((
+                Node {
+                    max_width: Val::Px(2.0 * CARD_WIDTH + 24.0),
+                    ..default()
+                },
+                children![text(
+                    "Mouse, arrows + Enter, or D-pad + A; left/right sets the network's regions. Backspace, Start or the Menu button returns here.",
+                    13.0,
+                    DIM,
+                )],
             ));
         });
 }
@@ -350,19 +442,30 @@ fn navigate(
     }
 }
 
-fn highlight(selected: Res<Selected>, mut entries: Query<(&Entry, &mut BackgroundColor)>) {
-    for (entry, mut color) in &mut entries {
-        let wanted = if entry.0 == selected.0 { ACTIVE } else { IDLE };
-        if color.0 != wanted {
-            color.0 = wanted;
+fn highlight(
+    selected: Res<Selected>,
+    mut entries: Query<(&Entry, &mut BackgroundColor, &mut BorderColor)>,
+) {
+    for (entry, mut background, mut border) in &mut entries {
+        let (wanted, edge) = card_colors(entry.0 == selected.0, entry.0 == QUIT);
+        if background.0 != wanted {
+            background.0 = wanted;
+        }
+        if *border != edge {
+            *border = edge;
         }
     }
 }
 
-/// The background hole turns slowly; still frames would blur nothing, so restart history.
+/// The background hole turns slowly, seen a little to the right of the view's centre
+/// so the menu columns leave it clear. Still frames would blur nothing, so restart
+/// history.
 fn turn(time: Res<Time>, mut cam: ResMut<OrbitalCamera>) {
     cam.azimuth += 0.04 * time.delta_secs_f64();
     cam.radius = 30.0;
+    cam.pose = None;
+    let orbit = Transform::from_translation(cam.position()).looking_at(Vec3::ZERO, Vec3::Y);
+    cam.pose = Some(orbit.with_rotation(orbit.rotation * Quat::from_rotation_y(LOOK_ASIDE)));
     cam.is_moving = true;
 }
 
