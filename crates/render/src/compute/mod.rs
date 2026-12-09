@@ -1563,7 +1563,10 @@ mod tests {
         assert_eq!(data.packed.len(), 1);
         assert_eq!(data.packed[0].handle.as_ref(), Some(&handles[3]));
         assert_eq!(data.packed[0].bytes.len(), 8 * 4 * 16);
-        assert!(data.labels.contains(&format!("region 2: {}", SKYBOX_NAMES[3])));
+        assert!(
+            data.labels
+                .contains(&format!("region 2: {}", SKYBOX_NAMES[3]))
+        );
         app.world_mut()
             .resource_mut::<crate::bridge::BridgeView>()
             .mode = crate::bridge::SimulationView::BlackHoles;
@@ -1670,7 +1673,11 @@ mod tests {
                 assert!(Instant::now() < deadline, "{rel} did not load");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!((data.width, data.height), (exp_w, exp_h), "{rel} dimensions");
+            assert_eq!(
+                (data.width, data.height),
+                (exp_w, exp_h),
+                "{rel} dimensions"
+            );
             assert_eq!(
                 data.bytes.len(),
                 (exp_w as usize) * (exp_h as usize) * 16,
@@ -1683,8 +1690,14 @@ mod tests {
                 let g = f32::from_ne_bytes(px[4..8].try_into().unwrap());
                 let b = f32::from_ne_bytes(px[8..12].try_into().unwrap());
                 let a = f32::from_ne_bytes(px[12..16].try_into().unwrap());
-                assert!(r.is_finite() && g.is_finite() && b.is_finite(), "{rel} non-finite");
-                assert!(r >= 0.0 && g >= 0.0 && b >= 0.0 && a == 1.0, "{rel} out of bounds");
+                assert!(
+                    r.is_finite() && g.is_finite() && b.is_finite(),
+                    "{rel} non-finite"
+                );
+                assert!(
+                    r >= 0.0 && g >= 0.0 && b >= 0.0 && a == 1.0,
+                    "{rel} out of bounds"
+                );
                 max_rgb = max_rgb.max(r).max(g).max(b);
             }
             assert!(max_rgb >= 0.99, "{rel} unexpectedly dim max {max_rgb}");
